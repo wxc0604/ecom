@@ -1,0 +1,42 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: ecom-ai
+  # 密钥放 application-local.yml，不进 git
+  config:
+    import: optional:classpath:application-local.yml
+  datasource:
+    url: jdbc:mysql://localhost:3306/ecom_ai?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: root
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+ai:
+  chat:
+    base-url: https://api.deepseek.com/v1
+    model: deepseek-chat
+    temperature: 0.7
+  embedding:
+    base-url: https://api.siliconflow.cn/v1
+    model: BAAI/bge-m3
+  rag:
+    top-k: 4
+    # 检索相似度低于此值 → 不调模型，直接兜底转人工
+    # 依据：真实问题命中 0.6~0.83，无关问题 0.36~0.45
+    min-score: 0.55
+  cost:
+    # 每百万 token 的单价（元），按你的实际套餐调整，仅用于估算
+    input-per-million: 2.0
+    output-per-million: 8.0
+
+logging:
+  level:
+    com.ecom.ai: DEBUG
