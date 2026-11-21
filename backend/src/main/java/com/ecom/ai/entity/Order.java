@@ -30,6 +30,8 @@ public class Order {
 
     /** DRAFT / PENDING(待支付) / PAID / SHIPPED / DELIVERED / REFUNDING / CLOSED */
     private String status;
+    /** 优惠券抵扣金额 */
+    private BigDecimal discountAmount;
     /** WECHAT / ALIPAY / BALANCE */
     private String payChannel;
     /** 买家留言 */

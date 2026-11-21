@@ -9,6 +9,8 @@ import MerchantPanel from './components/MerchantPanel.vue'
 import ProfileModal from './components/ProfileModal.vue'
 import ProductDetailModal from './components/ProductDetailModal.vue'
 import CheckoutModal from './components/CheckoutModal.vue'
+import CouponCenter from './components/CouponCenter.vue'
+import AdminPanel from './components/AdminPanel.vue'
 import { chatStore, authStore, apiFetch } from './store'
 
 // 商品从后端加载，不再前端硬编码
@@ -29,7 +31,9 @@ const showLogin = ref(false)
 const showCart = ref(false)
 const showOrders = ref(false)
 const showMerchant = ref(false)
+const showAdmin = ref(false)
 const showProfile = ref(false)
+const showCoupons = ref(false)
 const detailProduct = ref(null)
 const checkout = ref(null) // { source, items, skuId }
 const cartCount = ref(0)
@@ -79,12 +83,14 @@ onMounted(() => {
   loadCartCount()
   loadCategories()
   loadProducts()
-  // 商家后台走独立入口（#merchant），普通用户端不出现该按钮
+  // 商家/平台后台走独立入口，普通用户端不出现入口按钮
   if (location.hash === '#merchant') showMerchant.value = true
+  if (location.hash === '#admin') showAdmin.value = true
 })
 
-watch(showMerchant, (v) => {
-  history.replaceState(null, '', v ? '#merchant' : location.pathname + location.search)
+watch([showMerchant, showAdmin], ([m, a]) => {
+  const hash = a ? '#admin' : m ? '#merchant' : ''
+  history.replaceState(null, '', location.pathname + location.search + hash)
 })
 
 function onDetailBuy(p) {
@@ -127,7 +133,7 @@ function ask(p) {
 </script>
 
 <template>
-  <div v-if="!showMerchant" class="page">
+  <div v-if="!showMerchant && !showAdmin" class="page">
     <header class="nav">
       <div class="logo">小美商城</div>
       <nav>
@@ -142,6 +148,7 @@ function ask(p) {
           <button class="nav-btn" @click="showCart = true">
             购物车<sup v-if="cartCount">{{ cartCount }}</sup>
           </button>
+          <button class="nav-btn" @click="showCoupons = true">优惠券</button>
           <button class="nav-btn" @click="showOrders = true">我的订单</button>
           <button class="nav-btn profile-btn" @click="showProfile = true">
             <span class="mini-avatar">{{ authStore.user.nickname?.slice(0, 1) }}</span>
@@ -195,6 +202,13 @@ function ask(p) {
         <div class="card-body">
           <div class="card-name">{{ p.name }}</div>
           <div class="card-tag">{{ p.sellingPoints }}</div>
+          <div class="card-rating" v-if="p.reviewCount > 0">
+            <span class="stars">★★★★★</span>
+            <b>{{ p.avgScore }}</b>
+            <span class="rate">好评率 {{ p.goodRate }}%</span>
+            <span class="cnt">{{ p.reviewCount }} 条</span>
+          </div>
+          <div class="card-rating none" v-else>暂无评价</div>
           <div class="card-price">¥{{ p.price }}</div>
           <div class="card-actions">
             <button class="btn-buy" @click.stop="buy(p)">立即购买</button>
@@ -206,7 +220,13 @@ function ask(p) {
 
     <footer class="foot">
       <div>本项目为学习演示用途 · 数据均为虚构</div>
-      <button class="merchant-entry" @click="showMerchant = true">商家入口</button>
+      <div class="entries">
+        <button class="merchant-entry" @click="showMerchant = true">商家入口</button>
+        <span v-if="authStore.user?.role === 'ADMIN'" class="divider">·</span>
+        <button v-if="authStore.user?.role === 'ADMIN'" class="merchant-entry" @click="showAdmin = true">
+          平台管理
+        </button>
+      </div>
     </footer>
 
     <ChatWidget />
@@ -223,6 +243,7 @@ function ask(p) {
       @close="showCart = false; loadCartCount()"
       @checkout="onCartCheckout"
     />
+    <CouponCenter v-if="showCoupons" @close="showCoupons = false" />
     <CheckoutModal
       v-if="checkout"
       :source="checkout.source"
@@ -246,7 +267,8 @@ function ask(p) {
     />
   </div>
 
-  <MerchantPanel v-else @close="showMerchant = false" />
+  <MerchantPanel v-else-if="showMerchant" @close="showMerchant = false" />
+  <AdminPanel v-else @close="showAdmin = false" />
 </template>
 
 <style scoped>
@@ -472,6 +494,32 @@ function ask(p) {
   color: #8a8f99;
   margin-bottom: 10px;
 }
+.card-rating {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #8a8f99;
+  margin-bottom: 6px;
+}
+.card-rating .stars {
+  color: #ffb800;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.card-rating b {
+  color: #ff9f1c;
+  font-size: 12px;
+}
+.card-rating .rate {
+  color: #8a8f99;
+}
+.card-rating .cnt {
+  color: #b0b5bd;
+}
+.card-rating.none {
+  color: #c4c9d1;
+}
 .card-price {
   color: #ff5a3c;
   font-size: 18px;
@@ -518,6 +566,14 @@ function ask(p) {
   flex-direction: column;
   align-items: center;
   gap: 8px;
+}
+.entries {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.divider {
+  color: #d5d9df;
 }
 .merchant-entry {
   background: none;

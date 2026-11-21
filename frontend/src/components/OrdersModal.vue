@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { apiFetch, authStore } from '../store'
+import ReviewModal from './ReviewModal.vue'
 
 const emit = defineEmits(['close'])
 
@@ -9,6 +10,7 @@ const loading = ref(true)
 const error = ref('')
 const filter = ref('')
 const traces = ref({}) // orderNo -> list
+const reviewOrder = ref(null)
 
 const tabs = [
   { key: '', label: '全部' },
@@ -122,6 +124,9 @@ function actionName(status) {
               >
                 物流
               </button>
+              <button v-if="o.status === 'DELIVERED'" class="ghost-act" @click="reviewOrder = o">
+                评价
+              </button>
               <button v-if="actionLabel(o.status)" class="act" @click="act(o, actionName(o.status))">
                 {{ actionLabel(o.status) }}
               </button>
@@ -142,6 +147,13 @@ function actionName(status) {
         <div v-if="error" class="err">{{ error }}</div>
       </div>
     </div>
+
+    <ReviewModal
+      v-if="reviewOrder"
+      :order="reviewOrder"
+      @close="reviewOrder = null"
+      @done="reviewOrder = null"
+    />
   </div>
 </template>
 

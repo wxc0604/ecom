@@ -30,13 +30,35 @@ const channels = [
   { key: 'BALANCE', label: '余额支付', icon: '💰' },
 ]
 
+const coupons = ref([])
+const userCouponId = ref(null)
+const showCoupons = ref(false)
+
 const currentAddress = computed(() => addresses.value.find((a) => a.id === addressId.value) || null)
 const goodsTotal = computed(() =>
   props.items.reduce((s, i) => s + Number(i.price) * Number(i.qty), 0)
 )
 const freight = 0
-const discount = 0
-const payable = computed(() => (goodsTotal.value + freight - discount).toFixed(2))
+
+const selectedCoupon = computed(
+  () => coupons.value.find((c) => c.userCouponId === userCouponId.value) || null
+)
+const discount = computed(() => {
+  const c = selectedCoupon.value
+  if (!c) return 0
+  if (c.type === 'AMOUNT') return Number(c.amount || 0)
+  if (c.type === 'DISCOUNT') {
+    return Number((goodsTotal.value - goodsTotal.value * Number(c.discount)).toFixed(2))
+  }
+  return 0
+})
+const payable = computed(() =>
+  Math.max(0, goodsTotal.value + freight - discount.value).toFixed(2)
+)
+
+function couponFace(c) {
+  return c.type === 'AMOUNT' ? `¥${c.amount}` : `${(Number(c.discount) * 10).toFixed(1)}折`
+}
 
 onMounted(async () => {
   try {
@@ -47,6 +69,13 @@ onMounted(async () => {
     if (!addresses.value.length) showAddrForm.value = true
   } catch (e) {
     error.value = e.message
+  }
+
+  try {
+    const res = await apiFetch(`/api/coupons/usable?amount=${goodsTotal.value}`)
+    coupons.value = res.ok ? await res.json() : []
+  } catch {
+    coupons.value = []
   }
 })
 
@@ -89,6 +118,7 @@ async function submit() {
           addressId: addressId.value,
           payChannel: payChannel.value,
           remark: remark.value,
+          userCouponId: userCouponId.value,
         }),
       })
       const body = await res.json()
@@ -111,6 +141,7 @@ async function submit() {
         payChannel: payChannel.value,
       })
       if (remark.value) q.set('remark', remark.value)
+      if (userCouponId.value) q.set('userCouponId', userCouponId.value)
       const res = await apiFetch(`/api/orders/direct?${q}`, { method: 'POST' })
       const body = await res.json()
       if (!res.ok) throw new Error(body.error || '下单失败')
@@ -236,6 +267,37 @@ async function submit() {
             </div>
           </div>
 
+          <!-- 优惠券 -->
+          <div class="block">
+            <div class="block-head">
+              <span class="ico">🎫</span><span>优惠券</span>
+              <button class="link" @click="showCoupons = !showCoupons">
+                {{ showCoupons ? '收起' : coupons.length ? `${coupons.length} 张可用` : '暂无可用' }}
+              </button>
+            </div>
+            <div v-if="selectedCoupon && !showCoupons" class="coupon-picked">
+              <span class="cpl">{{ selectedCoupon.name }}</span>
+              <span class="cpv">-¥{{ discount.toFixed(2) }}</span>
+              <button class="link" @click="userCouponId = null">不使用</button>
+            </div>
+            <div v-if="showCoupons" class="coupon-list">
+              <div
+                v-for="c in coupons"
+                :key="c.userCouponId"
+                class="coupon-opt"
+                :class="{ active: c.userCouponId === userCouponId }"
+                @click="userCouponId = c.userCouponId; showCoupons = false"
+              >
+                <span class="face">{{ couponFace(c) }}</span>
+                <span class="cname">{{ c.name }}</span>
+                <span class="cminus">
+                  {{ c.type === 'AMOUNT' ? `-¥${c.amount}` : `约 -¥${Math.max(0, goodsTotal - goodsTotal * Number(c.discount)).toFixed(2)}` }}
+                </span>
+              </div>
+              <div v-if="!coupons.length" class="no-coupon">当前金额暂无可用优惠券</div>
+            </div>
+          </div>
+
           <!-- 备注 -->
           <div class="block">
             <div class="block-head"><span class="ico">📝</span><span>订单备注</span></div>
@@ -246,7 +308,7 @@ async function submit() {
           <div class="block amount-block">
             <div class="amount-row"><span>商品合计</span><span>¥{{ goodsTotal.toFixed(2) }}</span></div>
             <div class="amount-row"><span>运费</span><span>¥{{ freight.toFixed(2) }}</span></div>
-            <div class="amount-row"><span>优惠</span><span class="minus">-¥{{ discount.toFixed(2) }}</span></div>
+            <div class="amount-row"><span>优惠券</span><span class="minus">-¥{{ discount.toFixed(2) }}</span></div>
             <div class="amount-row total"><span>应付金额</span><b>¥{{ payable }}</b></div>
           </div>
 
@@ -305,6 +367,16 @@ async function submit() {
 .channel.active { border-color: #ff5a3c; background: #fff6f2; color: #ff5a3c; }
 .ch-icon { font-size: 18px; }
 
+.coupon-picked { display: flex; align-items: center; gap: 10px; background: #fff8f5; border: 1px solid #ffe0d5; border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+.cpl { flex: 1; }
+.cpv { color: #ff5a3c; font-weight: 600; }
+.coupon-list { display: flex; flex-direction: column; gap: 8px; }
+.coupon-opt { display: flex; align-items: center; gap: 10px; border: 1px solid #e3e6eb; border-radius: 10px; padding: 10px 12px; font-size: 13px; cursor: pointer; }
+.coupon-opt.active { border-color: #ff5a3c; background: #fff6f2; }
+.face { color: #ff5a3c; font-weight: 700; width: 58px; }
+.cname { flex: 1; }
+.cminus { color: #ff5a3c; font-size: 12px; }
+.no-coupon { font-size: 12px; color: #a8adb6; padding: 6px 0; }
 .amount-block { background: #fafbfc; border-radius: 10px; padding: 14px; }
 .amount-row { display: flex; justify-content: space-between; font-size: 13px; color: #666; padding: 5px 0; }
 .amount-row .minus { color: #22b573; }

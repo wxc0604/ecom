@@ -51,6 +51,7 @@ public class OrderService {
     private final OrderLogisticsMapper logisticsMapper;
     private final CartItemMapper cartMapper;
     private final UserAddressMapper addressMapper;
+    private final CouponService couponService;
 
     /** 待确认订单信息，给前端渲染卡片用 */
     public record OrderDraft(String orderNo, Long skuId, String productName, String spec,
@@ -62,17 +63,18 @@ public class OrderService {
      */
     @Transactional
     public OrderDraft prepare(Long userId, String sessionId, Long skuId, int qty) {
-        return prepare(userId, sessionId, skuId, qty, null, null, null);
+        return prepare(userId, sessionId, skuId, qty, null, null, null, null);
     }
 
     /**
-     * @param addressId  收货地址；AI 对话生成的草稿单可以为 null（用户在前端补）
-     * @param payChannel 支付方式，可空
-     * @param remark     买家留言，可空
+     * @param addressId    收货地址；AI 对话生成的草稿单可以为 null（用户在前端补）
+     * @param payChannel   支付方式，可空
+     * @param remark       买家留言，可空
+     * @param userCouponId 使用的优惠券，可空
      */
     @Transactional
     public OrderDraft prepare(Long userId, String sessionId, Long skuId, int qty,
-                              Long addressId, String payChannel, String remark) {
+                              Long addressId, String payChannel, String remark, Long userCouponId) {
         if (qty <= 0) {
             throw new IllegalArgumentException("购买数量必须大于 0");
         }
@@ -88,6 +90,13 @@ public class OrderService {
         Product product = productMapper.selectById(sku.getProductId());
         String productName = product == null ? "未知商品" : product.getName();
         BigDecimal total = sku.getPrice().multiply(BigDecimal.valueOf(qty));
+
+        BigDecimal discount = BigDecimal.ZERO;
+        if (userCouponId != null) {
+            CouponService.CouponView coupon = couponService.requireUsable(userId, userCouponId, total);
+            discount = couponService.calculate(coupon, total);
+        }
+        BigDecimal payable = total.subtract(discount).max(BigDecimal.ZERO);
         String orderNo = "SO" + LocalDateTime.now().format(NO_FMT)
                 + ThreadLocalRandom.current().nextInt(100, 1000);
 
@@ -111,9 +120,14 @@ public class OrderService {
         order.setStatus("DRAFT");
         order.setPayChannel(payChannel);
         order.setRemark(remark);
-        order.setTotalAmount(total);
+        order.setDiscountAmount(discount);
+        order.setTotalAmount(payable);
         order.setCreatedAt(LocalDateTime.now());
         orderMapper.insert(order);
+
+        if (userCouponId != null) {
+            couponService.markUsed(userCouponId, orderNo);
+        }
 
         OrderItem item = new OrderItem();
         item.setOrderId(order.getId());
@@ -125,7 +139,7 @@ public class OrderService {
         orderItemMapper.insert(item);
 
         log.info("生成待确认订单 {} sku={} qty={}", orderNo, skuId, qty);
-        return new OrderDraft(orderNo, skuId, productName, sku.getSpec(), qty, sku.getPrice(), total);
+        return new OrderDraft(orderNo, skuId, productName, sku.getSpec(), qty, sku.getPrice(), payable);
     }
 
     /**
@@ -174,8 +188,10 @@ public class OrderService {
      */
     @Transactional
     public OrderDraft directBuy(Long userId, String sessionId, Long skuId, int qty,
-                                Long addressId, String payChannel, String remark) {
-        OrderDraft draft = prepare(userId, sessionId, skuId, qty, addressId, payChannel, remark);
+                                Long addressId, String payChannel, String remark,
+                                Long userCouponId) {
+        OrderDraft draft = prepare(userId, sessionId, skuId, qty,
+                addressId, payChannel, remark, userCouponId);
         return confirm(draft.orderNo(), userId);
     }
 
@@ -288,7 +304,8 @@ public class OrderService {
                                String payChannel, String remark, List<ItemView> items) {
     }
 
-    public record ItemView(String productName, String spec, Integer qty, BigDecimal price) {
+    public record ItemView(String productName, String spec, Integer qty, BigDecimal price,
+                           Long productId, Long skuId) {
     }
 
     /**
@@ -298,7 +315,8 @@ public class OrderService {
      * 全程一个事务，任何一步失败都回滚，不会出现"扣了库存没订单"。
      */
     @Transactional
-    public OrderSummary createFromCart(Long userId, Long addressId, String payChannel, String remark) {
+    public OrderSummary createFromCart(Long userId, Long addressId, String payChannel,
+                                       String remark, Long userCouponId) {
         List<CartItem> cartItems = cartMapper.selectList(new LambdaQueryWrapper<CartItem>()
                 .eq(CartItem::getUserId, userId)
                 .eq(CartItem::getSelected, 1));
@@ -329,6 +347,14 @@ public class OrderService {
             total = total.add(sku.getPrice().multiply(BigDecimal.valueOf(ci.getQty())));
         }
 
+        // 优惠券
+        BigDecimal discount = BigDecimal.ZERO;
+        if (userCouponId != null) {
+            CouponService.CouponView coupon = couponService.requireUsable(userId, userCouponId, total);
+            discount = couponService.calculate(coupon, total);
+        }
+        BigDecimal payable = total.subtract(discount).max(BigDecimal.ZERO);
+
         String orderNo = "SO" + LocalDateTime.now().format(NO_FMT)
                 + ThreadLocalRandom.current().nextInt(100, 1000);
 
@@ -342,9 +368,14 @@ public class OrderService {
         order.setStatus("PENDING");
         order.setPayChannel(payChannel);
         order.setRemark(remark);
-        order.setTotalAmount(total);
+        order.setDiscountAmount(discount);
+        order.setTotalAmount(payable);
         order.setCreatedAt(LocalDateTime.now());
         orderMapper.insert(order);
+
+        if (userCouponId != null) {
+            couponService.markUsed(userCouponId, orderNo);
+        }
 
         // 第二轮：扣库存 + 写明细
         for (CartItem ci : cartItems) {
@@ -459,7 +490,11 @@ public class OrderService {
         List<ItemView> items = orderItemMapper.selectList(
                         new LambdaQueryWrapper<OrderItem>().eq(OrderItem::getOrderId, order.getId()))
                 .stream()
-                .map(i -> new ItemView(i.getProductName(), i.getSpec(), i.getQty(), i.getPrice()))
+                .map(i -> {
+                    Sku sku = skuMapper.selectById(i.getSkuId());
+                    return new ItemView(i.getProductName(), i.getSpec(), i.getQty(), i.getPrice(),
+                            sku == null ? null : sku.getProductId(), i.getSkuId());
+                })
                 .toList();
 
         return new OrderSummary(order.getOrderNo(), order.getStatus(),

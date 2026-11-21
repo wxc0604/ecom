@@ -45,6 +45,11 @@ public class MerchantService {
     private final OrderItemMapper orderItemMapper;
     private final OrderLogisticsMapper logisticsMapper;
     private final RefundMapper refundMapper;
+    private final CouponService couponService;
+
+    public record CouponRequest(String name, String type, BigDecimal threshold,
+                                BigDecimal amount, BigDecimal discount, Integer total) {
+    }
 
     public record SkuRequest(String spec, BigDecimal price, Integer stock) {
     }
@@ -285,6 +290,26 @@ public class MerchantService {
         logisticsMapper.insert(l);
 
         log.info("商家 {} 发货订单 {}", shop.getId(), orderNo);
+    }
+
+    // ============ 优惠券 ============
+
+    public List<com.ecom.ai.entity.CouponTemplate> coupons(Long userId) {
+        Shop shop = requireShop(userId);
+        return couponService.shopCoupons(shop.getId());
+    }
+
+    @Transactional
+    public com.ecom.ai.entity.CouponTemplate createCoupon(Long userId, CouponRequest req) {
+        Shop shop = requireShop(userId);
+        if (req.name() == null || req.name().isBlank()) {
+            throw new IllegalArgumentException("券名称不能为空");
+        }
+        if (!"AMOUNT".equals(req.type()) && !"DISCOUNT".equals(req.type())) {
+            throw new IllegalArgumentException("券类型只能是 AMOUNT 或 DISCOUNT");
+        }
+        return couponService.createForShop(shop.getId(), req.name(), req.type(),
+                req.threshold(), req.amount(), req.discount(), req.total());
     }
 
     // ============ 售后 ============

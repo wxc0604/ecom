@@ -1,6 +1,7 @@
 package com.ecom.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -27,4 +28,18 @@ public class Product {
     private String coverUrl;
     private Integer status;
     private LocalDateTime createdAt;
+
+    // ===== 非数据库字段，列表接口计算后返回 =====
+
+    /** 评价数 */
+    @TableField(exist = false)
+    private Integer reviewCount;
+
+    /** 平均分，如 4.8 */
+    @TableField(exist = false)
+    private Double avgScore;
+
+    /** 好评率（4-5 星占比，百分比整数） */
+    @TableField(exist = false)
+    private Integer goodRate;
 }

@@ -2,8 +2,10 @@ package com.ecom.ai.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ecom.ai.entity.Product;
+import com.ecom.ai.entity.Review;
 import com.ecom.ai.entity.Sku;
 import com.ecom.ai.mapper.ProductMapper;
+import com.ecom.ai.mapper.ReviewMapper;
 import com.ecom.ai.mapper.SkuMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,6 +31,7 @@ public class ProductController {
 
     private final ProductMapper productMapper;
     private final SkuMapper skuMapper;
+    private final ReviewMapper reviewMapper;
 
     /**
      * 商品列表。
@@ -75,7 +78,31 @@ public class ProductController {
         }
 
         q.last("limit " + Math.min(Math.max(size, 1), 100));
-        return productMapper.selectList(q);
+        List<Product> products = productMapper.selectList(q);
+
+        // 一次性查出这些商品的评价，计算 评价数 / 平均分 / 好评率
+        if (!products.isEmpty()) {
+            List<Long> ids = products.stream().map(Product::getId).toList();
+            Map<Long, List<Review>> byProduct = reviewMapper.selectList(
+                            new LambdaQueryWrapper<Review>().in(Review::getProductId, ids))
+                    .stream()
+                    .collect(java.util.stream.Collectors.groupingBy(Review::getProductId));
+
+            for (Product p : products) {
+                List<Review> rs = byProduct.getOrDefault(p.getId(), List.of());
+                p.setReviewCount(rs.size());
+                if (rs.isEmpty()) {
+                    p.setAvgScore(0.0);
+                    p.setGoodRate(0);
+                } else {
+                    double avg = rs.stream().mapToInt(Review::getScore).average().orElse(0);
+                    long good = rs.stream().filter(r -> r.getScore() >= 4).count();
+                    p.setAvgScore(Math.round(avg * 10) / 10.0);
+                    p.setGoodRate((int) Math.round(good * 100.0 / rs.size()));
+                }
+            }
+        }
+        return products;
     }
 
     /** 分类列表（带商品数），给前端做筛选条 */

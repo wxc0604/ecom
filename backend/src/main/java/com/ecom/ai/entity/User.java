@@ -26,6 +26,9 @@ public class User {
     /** NORMAL / SILVER / GOLD */
     private String level;
 
+    /** USER / MERCHANT / ADMIN */
+    private String role;
+
     private Integer points;
     private Integer status;
     private LocalDateTime createdAt;

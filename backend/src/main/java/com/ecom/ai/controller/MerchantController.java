@@ -28,6 +28,7 @@ import java.util.Map;
 public class MerchantController {
 
     private final MerchantService merchantService;
+    private final com.ecom.ai.service.ReviewService reviewService;
 
     public record OpenShopRequest(String name, String description) {
     }
@@ -86,6 +87,48 @@ public class MerchantController {
                                           @RequestParam(value = "reason", required = false) String reason) {
         try {
             merchantService.rejectRefund(UserContext.require(), id, reason);
+            return ResponseEntity.ok(Map.of("success", true));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    // ============ 优惠券 ============
+
+    @GetMapping("/coupons")
+    public ResponseEntity<?> coupons() {
+        try {
+            return ResponseEntity.ok(merchantService.coupons(UserContext.require()));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/coupons")
+    public ResponseEntity<?> createCoupon(@RequestBody MerchantService.CouponRequest req) {
+        try {
+            return ResponseEntity.ok(merchantService.createCoupon(UserContext.require(), req));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    // ============ 评价 ============
+
+    @GetMapping("/reviews")
+    public ResponseEntity<?> reviews() {
+        try {
+            return ResponseEntity.ok(reviewService.merchantReviews(UserContext.require()));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/reviews/{id}/reply")
+    public ResponseEntity<?> replyReview(@PathVariable Long id,
+                                         @RequestParam("reply") String reply) {
+        try {
+            reviewService.reply(UserContext.require(), id, reply);
             return ResponseEntity.ok(Map.of("success", true));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));

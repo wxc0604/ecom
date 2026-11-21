@@ -11,6 +11,10 @@ const stats = ref(null)
 const products = ref([])
 const orders = ref([])
 const refunds = ref([])
+const reviews = ref([])
+const shopCoupons = ref([])
+const couponForm = ref({ name: '', type: 'AMOUNT', threshold: 100, amount: 20, discount: 0.9, total: 100 })
+const replyDraft = ref({}) // reviewId -> text
 const error = ref('')
 const toast = ref('')
 
@@ -19,6 +23,8 @@ const menu = [
   { key: 'products', label: '商品管理', icon: '📦' },
   { key: 'orders', label: '订单管理', icon: '🧾' },
   { key: 'refunds', label: '售后管理', icon: '↩️' },
+  { key: 'reviews', label: '评价管理', icon: '⭐' },
+  { key: 'coupons', label: '优惠券', icon: '🎫' },
   { key: 'settings', label: '店铺设置', icon: '⚙️' },
 ]
 
@@ -79,16 +85,69 @@ async function loadShop() {
 }
 
 async function loadAll() {
-  const [s, p, o, r] = await Promise.all([
+  const [s, p, o, r, rv, cp] = await Promise.all([
     apiFetch('/api/merchant/stats').then((x) => (x.ok ? x.json() : null)),
     apiFetch('/api/merchant/products').then((x) => (x.ok ? x.json() : [])),
     apiFetch('/api/merchant/orders').then((x) => (x.ok ? x.json() : [])),
     apiFetch('/api/merchant/refunds').then((x) => (x.ok ? x.json() : [])),
+    apiFetch('/api/merchant/reviews').then((x) => (x.ok ? x.json() : [])),
+    apiFetch('/api/merchant/coupons').then((x) => (x.ok ? x.json() : [])),
   ])
   stats.value = s
   products.value = p
   orders.value = o
   refunds.value = r
+  reviews.value = rv
+  shopCoupons.value = cp
+}
+
+async function createCoupon() {
+  const f = couponForm.value
+  if (!f.name.trim()) {
+    error.value = '请填写券名称'
+    return
+  }
+  try {
+    const res = await apiFetch('/api/merchant/coupons', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: f.name,
+        type: f.type,
+        threshold: Number(f.threshold) || 0,
+        amount: f.type === 'AMOUNT' ? Number(f.amount) : null,
+        discount: f.type === 'DISCOUNT' ? Number(f.discount) : null,
+        total: Number(f.total) || 100,
+      }),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.error || '创建失败')
+    couponForm.value.name = ''
+    await loadAll()
+    flash('优惠券已创建')
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+async function replyReview(r) {
+  const text = (replyDraft.value[r.id] || '').trim()
+  if (!text) {
+    error.value = '请输入回复内容'
+    return
+  }
+  try {
+    const res = await apiFetch(
+      `/api/merchant/reviews/${r.id}/reply?reply=${encodeURIComponent(text)}`,
+      { method: 'POST' }
+    )
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.error || '回复失败')
+    r.merchantReply = text
+    replyDraft.value[r.id] = ''
+    flash('已回复')
+  } catch (e) {
+    error.value = e.message
+  }
 }
 
 async function openShop() {
@@ -425,6 +484,62 @@ function refundStatusText(s) {
           <div v-if="!refunds.length" class="empty">暂无退款申请</div>
         </section>
 
+        <!-- 评价管理 -->
+        <section v-else-if="active === 'reviews'">
+          <h1>评价管理</h1>
+          <div v-for="r in reviews" :key="r.id" class="order">
+            <div class="order-top">
+              <span>{{ r.userNickname }} · {{ r.productName }} {{ r.spec }}</span>
+              <span class="stars">{{ '★'.repeat(r.score) }}{{ '☆'.repeat(5 - r.score) }}</span>
+            </div>
+            <div class="review-content">{{ r.content || '（未填写评价内容）' }}</div>
+            <div v-if="r.images && r.images.length" class="r-imgs">
+              <img v-for="(u, i) in r.images" :key="i" :src="u" />
+            </div>
+            <div v-if="r.merchantReply" class="reply-done">
+              <b>已回复：</b>{{ r.merchantReply }}
+            </div>
+            <div v-else class="reply-box">
+              <input v-model.trim="replyDraft[r.id]" placeholder="回复这条评价…" />
+              <button class="primary sm" @click="replyReview(r)">回复</button>
+            </div>
+          </div>
+          <div v-if="!reviews.length" class="empty">还没有评价</div>
+        </section>
+
+        <!-- 优惠券 -->
+        <section v-else-if="active === 'coupons'">
+          <h1>优惠券</h1>
+          <div class="form">
+            <div class="row2">
+              <input v-model.trim="couponForm.name" placeholder="券名称，如 满200减30" />
+              <select v-model="couponForm.type">
+                <option value="AMOUNT">满减券</option>
+                <option value="DISCOUNT">折扣券</option>
+              </select>
+            </div>
+            <div class="row3">
+              <input v-model.number="couponForm.threshold" type="number" placeholder="满多少元可用" />
+              <input v-if="couponForm.type === 'AMOUNT'" v-model.number="couponForm.amount" type="number" placeholder="减多少元" />
+              <input v-else v-model.number="couponForm.discount" type="number" step="0.05" placeholder="折扣率，如 0.9" />
+              <input v-model.number="couponForm.total" type="number" placeholder="发行量" />
+            </div>
+            <button class="primary" @click="createCoupon">创建优惠券</button>
+          </div>
+
+          <div class="table">
+            <div class="tr th"><span>名称</span><span>类型</span><span>门槛</span><span>优惠</span><span>已领/总量</span></div>
+            <div v-for="c in shopCoupons" :key="c.id" class="tr">
+              <span>{{ c.name }}</span>
+              <span>{{ c.type === 'AMOUNT' ? '满减' : '折扣' }}</span>
+              <span>满 {{ c.threshold }}</span>
+              <span>{{ c.type === 'AMOUNT' ? '减 ' + c.amount : (Number(c.discount) * 10).toFixed(1) + ' 折' }}</span>
+              <span>{{ c.received }} / {{ c.total }}</span>
+            </div>
+            <div v-if="!shopCoupons.length" class="empty">还没有店铺券</div>
+          </div>
+        </section>
+
         <!-- 店铺设置 -->
         <section v-else>
           <h1>店铺设置</h1>
@@ -549,6 +664,14 @@ h2 { font-size: 15px; margin: 26px 0 12px; color: #333; }
 .right { display: flex; align-items: center; gap: 10px; }
 .right b { color: #ff5a3c; }
 .refund-body { font-size: 13px; color: #555; line-height: 1.9; border-top: 1px dashed #f0f0f3; padding-top: 8px; }
+.stars { color: #ffb800; letter-spacing: 1px; font-size: 12px; }
+.review-content { font-size: 13px; color: #444; line-height: 1.7; border-top: 1px dashed #f0f0f3; padding-top: 8px; }
+.r-imgs { display: flex; gap: 6px; margin-top: 8px; }
+.r-imgs img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; }
+.reply-done { margin-top: 10px; background: #fafbfc; border-radius: 6px; padding: 8px 10px; font-size: 12px; color: #666; }
+.reply-done b { color: #ff5a3c; }
+.reply-box { display: flex; gap: 8px; margin-top: 10px; }
+.reply-box input { flex: 1; padding: 8px 12px; border: 1px solid #e3e6eb; border-radius: 8px; font-size: 13px; outline: none; }
 
 .form { background: #fff; border: 1px solid #eef0f3; border-radius: 12px; padding: 16px; margin-bottom: 18px; display: flex; flex-direction: column; gap: 10px; }
 .form input, .form select, .form textarea { padding: 9px 12px; border: 1px solid #e3e6eb; border-radius: 8px; font-size: 13px; font-family: inherit; outline: none; }

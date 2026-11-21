@@ -30,7 +30,8 @@ public class OrderController {
 
     // ============ 交易闭环 ============
 
-    public record CreateFromCartRequest(Long addressId, String payChannel, String remark) {
+    public record CreateFromCartRequest(Long addressId, String payChannel, String remark,
+                                        Long userCouponId) {
     }
 
     /** 从购物车创建待支付订单 */
@@ -39,7 +40,8 @@ public class OrderController {
     public ResponseEntity<?> createFromCart(@RequestBody CreateFromCartRequest req) {
         try {
             return ResponseEntity.ok(orderService.createFromCart(
-                    UserContext.require(), req.addressId(), req.payChannel(), req.remark()));
+                    UserContext.require(), req.addressId(), req.payChannel(), req.remark(),
+                    req.userCouponId()));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -145,7 +147,8 @@ public class OrderController {
                                     @RequestParam(value = "sessionId", required = false) String sessionId,
                                     @RequestParam(value = "addressId", required = false) Long addressId,
                                     @RequestParam(value = "payChannel", required = false) String payChannel,
-                                    @RequestParam(value = "remark", required = false) String remark) {
+                                    @RequestParam(value = "remark", required = false) String remark,
+                                    @RequestParam(value = "userCouponId", required = false) Long userCouponId) {
         try {
             Long uid = UserContext.get();
             if (uid == null) {
@@ -155,7 +158,7 @@ public class OrderController {
                 return ResponseEntity.badRequest().body(Map.of("error", "请选择收货地址"));
             }
             return ResponseEntity.ok(orderService.directBuy(
-                    uid, sessionId, skuId, qty, addressId, payChannel, remark));
+                    uid, sessionId, skuId, qty, addressId, payChannel, remark, userCouponId));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
