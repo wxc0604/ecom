@@ -19,8 +19,24 @@ public class Order {
     private Long userId;
     /** 会话ID，用于定位 AI 生成的待确认订单 */
     private String sessionId;
-    /** DRAFT(待确认) / PAID / SHIPPED / DELIVERED / REFUNDING / CLOSED */
+
+    /** 所属店铺（单店铺订单） */
+    private Long shopId;
+
+    /** 收货信息快照，不随地址簿变化 */
+    private String receiver;
+    private String receiverPhone;
+    private String address;
+
+    /** DRAFT / PENDING(待支付) / PAID / SHIPPED / DELIVERED / REFUNDING / CLOSED */
     private String status;
+    /** WECHAT / ALIPAY / BALANCE */
+    private String payChannel;
+    /** 买家留言 */
+    private String remark;
     private BigDecimal totalAmount;
     private LocalDateTime createdAt;
+    private LocalDateTime payAt;
+    private LocalDateTime shipAt;
+    private LocalDateTime finishAt;
 }

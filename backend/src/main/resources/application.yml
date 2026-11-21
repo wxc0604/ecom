@@ -37,6 +37,12 @@ ai:
     input-per-million: 2.0
     output-per-million: 8.0
 
+app:
+  jwt:
+    # 开发用固定密钥，生产环境务必换成环境变量并 ≥32 字节
+    secret: ecom-ai-dev-secret-key-change-me-in-production
+    expire-hours: 24
+
 logging:
   level:
     com.ecom.ai: DEBUG

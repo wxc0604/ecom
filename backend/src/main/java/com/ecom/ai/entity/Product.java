@@ -15,6 +15,9 @@ public class Product {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    /** 所属店铺 */
+    private Long shopId;
+
     private String name;
     private String category;
     private String brand;

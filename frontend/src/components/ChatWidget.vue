@@ -1,11 +1,14 @@
 <script setup>
-import { ref, nextTick } from 'vue'
+import { ref, nextTick, watch } from 'vue'
+import { chatStore, authStore, apiFetch } from '../store'
+import BuyModal from './BuyModal.vue'
 
 const open = ref(false)
 const input = ref('')
 const sending = ref(false)
 const messages = ref([])
 const bodyEl = ref(null)
+const buyTarget = ref(null)
 const sessionId = ref(localStorage.getItem('ecom_chat_session') || '')
 
 let es = null
@@ -62,6 +65,8 @@ function send() {
 
   const params = new URLSearchParams({ message: text })
   if (sessionId.value) params.set('sessionId', sessionId.value)
+  // EventSource 不支持自定义请求头，token 只能走查询参数
+  if (authStore.token) params.set('token', authStore.token)
 
   es = new EventSource(`/api/agent/stream?${params}`)
 
@@ -92,6 +97,16 @@ function send() {
     scrollToBottom()
   })
 
+  // 搜到商品后推来的结构化卡片数据
+  es.addEventListener('products', (e) => {
+    try {
+      reply.products = JSON.parse(e.data)
+    } catch {
+      reply.products = []
+    }
+    scrollToBottom()
+  })
+
   // 正文片段
   es.addEventListener('token', (e) => {
     reply.content += e.data
@@ -112,7 +127,7 @@ function send() {
 async function loadDraft(reply) {
   if (!sessionId.value) return
   try {
-    const res = await fetch(`/api/orders/draft?sessionId=${encodeURIComponent(sessionId.value)}`)
+    const res = await apiFetch(`/api/orders/draft?sessionId=${encodeURIComponent(sessionId.value)}`)
     if (!res.ok) return
     const d = await res.json()
     if (d && d.orderNo) {
@@ -128,7 +143,7 @@ async function confirmOrder(reply) {
   const d = reply.draft
   d.state = 'loading'
   try {
-    const res = await fetch(`/api/orders/confirm?orderNo=${encodeURIComponent(d.orderNo)}`, {
+    const res = await apiFetch(`/api/orders/confirm?orderNo=${encodeURIComponent(d.orderNo)}`, {
       method: 'POST',
     })
     const body = await res.json()
@@ -148,7 +163,7 @@ async function confirmOrder(reply) {
 async function cancelOrder(reply) {
   const d = reply.draft
   try {
-    await fetch(`/api/orders/cancel?orderNo=${encodeURIComponent(d.orderNo)}`, {
+    await apiFetch(`/api/orders/cancel?orderNo=${encodeURIComponent(d.orderNo)}`, {
       method: 'POST',
     })
   } catch {
@@ -164,6 +179,49 @@ function onEnter(e) {
     send()
   }
 }
+
+/** 打开聊天窗（供商品卡片的「问问小美」调用） */
+function ensureOpen() {
+  open.value = true
+  if (messages.value.length === 0) {
+    messages.value.push({ role: 'assistant', content: WELCOME, tools: [] })
+  }
+}
+
+watch(
+  () => chatStore.open,
+  (v) => {
+    if (v) ensureOpen()
+  }
+)
+
+watch(
+  () => chatStore.pending,
+  (msg) => {
+    if (!msg) return
+    const text = msg
+    chatStore.pending = ''
+    ensureOpen()
+    input.value = text
+    send()
+  }
+)
+
+/**
+ * 换账号必须重置会话。
+ * 否则同一个 sessionId 的模型记忆里还留着上一个用户的订单信息，
+ * 换了人也会从记忆里照抄答案，既不准确也是数据泄露。
+ */
+let lastUserId = authStore.user?.id ?? null
+watch(
+  () => authStore.user?.id ?? null,
+  (newId) => {
+    if (newId !== lastUserId) {
+      lastUserId = newId
+      reset()
+    }
+  }
+)
 
 function reset() {
   if (es) {
@@ -209,6 +267,30 @@ function reset() {
             </div>
 
             <div v-if="m.content" class="bubble" v-html="format(m.content)"></div>
+
+            <!-- 商品卡片列表 -->
+            <div v-if="m.products && m.products.length" class="prod-list">
+              <div v-for="p in m.products" :key="p.id" class="prod-card">
+                <img :src="p.coverUrl" :alt="p.name" />
+                <div class="prod-info">
+                  <div class="prod-name">{{ p.name }}</div>
+                  <div class="prod-points">{{ p.sellingPoints }}</div>
+                  <div class="prod-bottom">
+                    <span class="prod-price">¥{{ p.price }}</span>
+                    <span class="prod-stock" :class="{ out: p.stock <= 0 }">
+                      {{ p.stock > 0 ? '有货' : '缺货' }}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  class="prod-buy"
+                  :disabled="p.stock <= 0"
+                  @click="buyTarget = { id: p.id, name: p.name, price: p.price }"
+                >
+                  购买
+                </button>
+              </div>
+            </div>
 
             <!-- 订单确认卡片 -->
             <div v-if="m.draft" class="order-card">
@@ -260,6 +342,8 @@ function reset() {
       </footer>
     </div>
   </transition>
+
+  <BuyModal v-if="buyTarget" :product="buyTarget" @close="buyTarget = null" />
 </template>
 
 <style scoped>
@@ -495,6 +579,84 @@ function reset() {
   background: #fff1ef;
   border-radius: 8px;
   padding: 8px 10px;
+}
+
+/* ---------- 商品卡片 ---------- */
+.prod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.prod-card {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: #fff;
+  border: 1px solid #ececf0;
+  border-radius: 10px;
+  padding: 8px;
+}
+.prod-card img {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+.prod-info {
+  flex: 1;
+  min-width: 0;
+}
+.prod-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prod-points {
+  font-size: 11px;
+  color: #9aa0a9;
+  margin: 2px 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.prod-bottom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.prod-price {
+  color: #ff5a3c;
+  font-size: 14px;
+  font-weight: 700;
+}
+.prod-stock {
+  font-size: 11px;
+  color: #22b573;
+  background: #e9f8f0;
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.prod-stock.out {
+  color: #9aa0a9;
+  background: #f2f3f5;
+}
+.prod-buy {
+  flex-shrink: 0;
+  border: none;
+  border-radius: 8px;
+  padding: 7px 12px;
+  background: #ff5a3c;
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.prod-buy:disabled {
+  background: #e3e6eb;
+  cursor: not-allowed;
 }
 
 /* ---------- 订单卡片 ---------- */

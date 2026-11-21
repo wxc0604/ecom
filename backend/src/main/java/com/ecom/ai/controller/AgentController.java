@@ -1,6 +1,9 @@
 package com.ecom.ai.controller;
 
 import com.ecom.ai.agent.ShopAssistant;
+import com.ecom.ai.security.AgentSessionRegistry;
+import com.ecom.ai.security.UserContext;
+import com.ecom.ai.service.ProductContextService;
 import dev.langchain4j.service.TokenStream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -25,6 +28,8 @@ import java.util.UUID;
 public class AgentController {
 
     private final ShopAssistant shopAssistant;
+    private final ProductContextService productContext;
+    private final AgentSessionRegistry sessionRegistry;
 
     /** 工具名 → 给用户看的提示语 */
     private static final Map<String, String> TOOL_LABEL = Map.of(
@@ -43,6 +48,10 @@ public class AgentController {
     @PostMapping("/chat")
     public Map<String, Object> chat(@RequestBody ChatRequest req) {
         String sessionId = resolveSession(req.sessionId());
+        // ThreadLocal 只在当前线程有效，先把身份绑定到会话
+        if (UserContext.get() != null) {
+            sessionRegistry.bind(sessionId, UserContext.get());
+        }
 
         long start = System.currentTimeMillis();
         String answer = shopAssistant.chat(sessionId, req.message());
@@ -71,6 +80,13 @@ public class AgentController {
                              @RequestParam("message") String message) {
 
         String sid = resolveSession(sessionId);
+        // 关键：SSE 的模型回调在别的线程执行，ThreadLocal 传不过去，
+        // 必须在这里把"会话 → 用户"绑定好。
+        // 只绑定真实登录用户——匿名访问不能冒用演示账号的身份。
+        if (UserContext.get() != null) {
+            sessionRegistry.bind(sid, UserContext.get());
+        }
+
         SseEmitter emitter = new SseEmitter(180_000L);
         emitter.onTimeout(emitter::complete);
         emitter.onError(e -> log.warn("SSE 异常: {}", e.getMessage()));
@@ -84,10 +100,17 @@ public class AgentController {
                         send(emitter, "tool", Map.of(
                                 "name", before.request().name(),
                                 "label", TOOL_LABEL.getOrDefault(before.request().name(), "正在处理…"))))
-                .onToolExecuted(exec ->
-                        send(emitter, "tool_end", Map.of(
-                                "name", exec.request().name(),
-                                "failed", exec.hasFailed())))
+                .onToolExecuted(exec -> {
+                    String toolName = exec.request().name();
+                    send(emitter, "tool_end", Map.of(
+                            "name", toolName,
+                            "failed", exec.hasFailed()));
+
+                    // 搜索商品后，把结构化卡片单独推给前端渲染
+                    if ("searchProducts".equals(toolName)) {
+                        send(emitter, "products", productContext.get(sid));
+                    }
+                })
                 .onPartialResponse(token -> send(emitter, "token", token))
                 .onCompleteResponse(resp -> {
                     send(emitter, "done", "[DONE]");

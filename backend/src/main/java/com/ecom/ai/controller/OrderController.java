@@ -1,14 +1,19 @@
 package com.ecom.ai.controller;
 
+import com.ecom.ai.security.RequireLogin;
+import com.ecom.ai.security.UserContext;
 import com.ecom.ai.service.OrderService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,10 +28,96 @@ public class OrderController {
 
     private final OrderService orderService;
 
+    // ============ 交易闭环 ============
+
+    public record CreateFromCartRequest(Long addressId, String payChannel, String remark) {
+    }
+
+    /** 从购物车创建待支付订单 */
+    @RequireLogin
+    @PostMapping("/create-from-cart")
+    public ResponseEntity<?> createFromCart(@RequestBody CreateFromCartRequest req) {
+        try {
+            return ResponseEntity.ok(orderService.createFromCart(
+                    UserContext.require(), req.addressId(), req.payChannel(), req.remark()));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 我的订单列表 */
+    @RequireLogin
+    @GetMapping
+    public List<OrderService.OrderSummary> list(@RequestParam(value = "status", required = false) String status) {
+        return orderService.listOrders(UserContext.require(), status);
+    }
+
+    /** 订单详情 */
+    @RequireLogin
+    @GetMapping("/{orderNo}")
+    public ResponseEntity<?> detail(@PathVariable String orderNo) {
+        try {
+            return ResponseEntity.ok(orderService.getDetail(UserContext.require(), orderNo));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 买家查自己订单的物流 */
+    @RequireLogin
+    @GetMapping("/{orderNo}/logistics")
+    public ResponseEntity<?> logistics(@PathVariable String orderNo) {
+        try {
+            return ResponseEntity.ok(orderService.logistics(UserContext.require(), orderNo));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 模拟支付 */
+    @RequireLogin
+    @PostMapping("/{orderNo}/pay")
+    public ResponseEntity<?> pay(@PathVariable String orderNo) {
+        try {
+            orderService.pay(UserContext.require(), orderNo);
+            return ResponseEntity.ok(Map.of("success", true, "status", "PAID"));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 模拟发货（正式版由商户端触发） */
+    @RequireLogin
+    @PostMapping("/{orderNo}/ship")
+    public ResponseEntity<?> ship(@PathVariable String orderNo) {
+        try {
+            orderService.ship(UserContext.require(), orderNo);
+            return ResponseEntity.ok(Map.of("success", true, "status", "SHIPPED"));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /** 确认收货 */
+    @RequireLogin
+    @PostMapping("/{orderNo}/receive")
+    public ResponseEntity<?> receive(@PathVariable String orderNo) {
+        try {
+            orderService.receive(UserContext.require(), orderNo);
+            return ResponseEntity.ok(Map.of("success", true, "status", "DELIVERED"));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
     /** 查当前会话下最新的待确认订单，前端用来渲染确认卡片 */
     @GetMapping("/draft")
     public ResponseEntity<?> draft(@RequestParam("sessionId") String sessionId) {
-        OrderService.OrderDraft d = orderService.findLatestDraft(sessionId);
+        Long uid = UserContext.get();
+        if (uid == null) {
+            return ResponseEntity.status(401).body(Map.of("error", "请先登录"));
+        }
+        OrderService.OrderDraft d = orderService.findLatestDraft(uid, sessionId);
         return d == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(d);
     }
 
@@ -34,7 +125,37 @@ public class OrderController {
     @PostMapping("/confirm")
     public ResponseEntity<?> confirm(@RequestParam("orderNo") String orderNo) {
         try {
-            return ResponseEntity.ok(orderService.confirm(orderNo));
+            Long uid = UserContext.get();
+            if (uid == null) {
+                return ResponseEntity.status(401).body(Map.of("error", "请先登录"));
+            }
+            return ResponseEntity.ok(orderService.confirm(orderNo, uid));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
+    /**
+     * 商品页「立即购买」：用户已在弹窗里确认规格和数量，直接下单。
+     * 语义上等价于 prepare + confirm，放在一个事务里。
+     */
+    @PostMapping("/direct")
+    public ResponseEntity<?> direct(@RequestParam("skuId") Long skuId,
+                                    @RequestParam(value = "qty", defaultValue = "1") int qty,
+                                    @RequestParam(value = "sessionId", required = false) String sessionId,
+                                    @RequestParam(value = "addressId", required = false) Long addressId,
+                                    @RequestParam(value = "payChannel", required = false) String payChannel,
+                                    @RequestParam(value = "remark", required = false) String remark) {
+        try {
+            Long uid = UserContext.get();
+            if (uid == null) {
+                return ResponseEntity.status(401).body(Map.of("error", "请先登录后再购买"));
+            }
+            if (addressId == null) {
+                return ResponseEntity.badRequest().body(Map.of("error", "请选择收货地址"));
+            }
+            return ResponseEntity.ok(orderService.directBuy(
+                    uid, sessionId, skuId, qty, addressId, payChannel, remark));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
         }
@@ -44,7 +165,11 @@ public class OrderController {
     @PostMapping("/cancel")
     public ResponseEntity<?> cancel(@RequestParam("orderNo") String orderNo) {
         try {
-            orderService.cancel(orderNo);
+            Long uid = UserContext.get();
+            if (uid == null) {
+                return ResponseEntity.status(401).body(Map.of("error", "请先登录"));
+            }
+            orderService.cancel(orderNo, uid);
             return ResponseEntity.ok(Map.of("status", "CANCELLED", "orderNo", orderNo));
         } catch (IllegalArgumentException | IllegalStateException e) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));

@@ -14,7 +14,9 @@ import com.ecom.ai.mapper.ProductMapper;
 import com.ecom.ai.mapper.SkuMapper;
 import com.ecom.ai.mapper.TicketMapper;
 import dev.langchain4j.agent.tool.ToolMemoryId;
+import com.ecom.ai.security.AgentSessionRegistry;
 import com.ecom.ai.service.OrderService;
+import com.ecom.ai.service.ProductContextService;
 import com.ecom.ai.service.VectorStoreService;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
@@ -42,6 +44,7 @@ public class ShopTools {
 
     private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final Map<String, String> STATUS_TEXT = Map.of(
+            "PENDING", "待支付",
             "PAID", "已付款待发货",
             "SHIPPED", "已发货在途",
             "DELIVERED", "已签收",
@@ -57,14 +60,25 @@ public class ShopTools {
     private final KbDocumentMapper kbDocumentMapper;
     private final VectorStoreService vectorStore;
     private final OrderService orderService;
+    private final ProductContextService productContext;
+    private final AgentSessionRegistry sessionRegistry;
 
     @Tool("根据订单号查询订单的详细状态、下单时间、金额和商品明细。用户提供了订单号，或问某个具体订单的情况时调用。")
-    public String queryOrder(@P("订单号，例如 SO20251113001") String orderNo) {
+    public String queryOrder(@ToolMemoryId String sessionId,
+                             @P("订单号，例如 SO20251113001") String orderNo) {
         log.info("🔧 [工具调用] queryOrder(orderNo={})", orderNo);
 
         Order order = orderMapper.selectOne(
                 new LambdaQueryWrapper<Order>().eq(Order::getOrderNo, orderNo.trim()));
         if (order == null) {
+            return "没有找到订单号为 " + orderNo + " 的订单，请确认订单号是否正确。";
+        }
+        // 越权保护：必须登录，且只能查自己的订单
+        Long uid = sessionRegistry.userIdOf(sessionId);
+        if (uid == null) {
+            return "用户当前还没有登录，请先引导他登录后再查询订单。";
+        }
+        if (!order.getUserId().equals(uid)) {
             return "没有找到订单号为 " + orderNo + " 的订单，请确认订单号是否正确。";
         }
 
@@ -83,8 +97,12 @@ public class ShopTools {
                 itemText);
     }
 
-    @Tool("查询某个用户最近的订单列表。用户没说订单号、只想看'我的订单'或'最近买了什么'时调用。")
-    public String listUserOrders(@P("用户ID，数字") Long userId) {
+    @Tool("查询当前登录用户最近的订单列表。用户没说订单号、只想看'我的订单'或'最近买了什么'时调用。不需要任何参数。")
+    public String listUserOrders(@ToolMemoryId String sessionId) {
+        Long userId = sessionRegistry.userIdOf(sessionId);
+        if (userId == null) {
+            return "用户当前还没有登录，请先引导他登录后再查看订单。";
+        }
         log.info("🔧 [工具调用] listUserOrders(userId={})", userId);
 
         List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
@@ -141,7 +159,8 @@ public class ShopTools {
     }
 
     @Tool("按关键词搜索商品，返回名称、价格和卖点。用户想买某类商品、询问价格或推荐时调用。")
-    public String searchProducts(@P("商品关键词，例如 降噪耳机、保温杯") String keyword) {
+    public String searchProducts(@ToolMemoryId String sessionId,
+                                 @P("商品关键词，例如 降噪耳机、保温杯") String keyword) {
         log.info("🔧 [工具调用] searchProducts(keyword={})", keyword);
 
         List<Product> products = queryByTerms(splitTerms(keyword));
@@ -155,6 +174,13 @@ public class ShopTools {
             return "没有搜索到与「" + keyword + "」相关的商品。可以建议用户换个更宽泛的关键词。";
         }
 
+        // 顺手缓存成结构化卡片，SSE 层会推给前端渲染
+        productContext.remember(sessionId, products.stream()
+                .map(p -> new ProductContextService.ProductCard(
+                        p.getId(), p.getName(), p.getPrice(), p.getCoverUrl(),
+                        p.getSellingPoints(), totalStock(p.getId())))
+                .toList());
+
         // 商品表里只有简介，详细参数在知识库文档里（35dB、重量、回弹率这些）。
         // 所以这里要顺带把该商品的完整说明拼上，否则模型答不了参数类问题。
         return products.stream()
@@ -166,6 +192,15 @@ public class ShopTools {
                             detail.isEmpty() ? "" : "\n详细说明：" + detail);
                 })
                 .collect(Collectors.joining("\n\n---\n\n"));
+    }
+
+    /** 商品所有规格的库存总和 */
+    private int totalStock(Long productId) {
+        return skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                        .eq(Sku::getProductId, productId))
+                .stream()
+                .mapToInt(s -> s.getStock() == null ? 0 : s.getStock())
+                .sum();
     }
 
     /** 去知识库里找该商品的详细说明文档（type=PRODUCT） */
@@ -257,8 +292,13 @@ public class ShopTools {
         int qty = (quantity == null || quantity <= 0) ? 1 : quantity;
         log.info("🔧 [工具调用] prepareOrder(skuId={}, qty={})", skuId, qty);
 
+        Long uid = sessionRegistry.userIdOf(sessionId);
+        if (uid == null) {
+            return "用户当前还没有登录，无法下单。请先引导他登录。";
+        }
+
         try {
-            OrderService.OrderDraft d = orderService.prepare(sessionId, skuId, qty);
+            OrderService.OrderDraft d = orderService.prepare(uid, sessionId, skuId, qty);
             return String.format(
                     "已生成待确认订单 %s：%s %s ×%d，合计 %s 元。"
                             + "请告诉用户订单号，并提醒他点击页面上的「确认下单」按钮完成购买；"
@@ -269,6 +309,37 @@ public class ShopTools {
         }
     }
 
+    @Tool("查询订单的物流轨迹。用户问'到哪了''什么时候能到''物流信息'且提供了订单号时调用。")
+    public String queryLogistics(@P("订单号，例如 SO20251118003") String orderNo) {
+        log.info("🔧 [工具调用] queryLogistics(orderNo={})", orderNo);
+        try {
+            return orderService.queryLogistics(orderNo.trim());
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    @Tool("取消已付款但还没发货的订单，会回滚库存并退款。用户明确说'取消订单''不要了'时调用。已发货的订单不能直接取消，应引导用户签收后申请退货。")
+    public String cancelOrder(@P("订单号") String orderNo) {
+        log.info("🔧 [工具调用] cancelOrder(orderNo={})", orderNo);
+        try {
+            return orderService.cancelPaidOrder(orderNo.trim());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return "取消失败：" + e.getMessage();
+        }
+    }
+
+    @Tool("为订单提交退款/退货申请。用户说'我要退款''申请退货''商品有问题要退'时调用。需要订单号和退款原因。")
+    public String applyRefund(@P("订单号") String orderNo,
+                              @P("退款原因，例如 商品有质量问题、不想要了、发错货") String reason) {
+        log.info("🔧 [工具调用] applyRefund(orderNo={}, reason={})", orderNo, reason);
+        try {
+            return orderService.applyRefund(orderNo.trim(), reason);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return "申请退款失败：" + e.getMessage();
+        }
+    }
+
     @Tool("当无法回答用户的问题、用户明确要求找人工、或用户情绪激动要投诉时，创建人工客服工单。调用后请把工单号告诉用户。")
     public String createTicket(@ToolMemoryId String sessionId,
                                @P("问题摘要，一句话概括用户诉求，例如：用户对收到的耳机质量不满要求退款") String summary) {
@@ -276,7 +347,7 @@ public class ShopTools {
 
         Ticket ticket = new Ticket();
         ticket.setSessionId(sessionId);
-        ticket.setUserId(1001L);
+        ticket.setUserId(sessionRegistry.userIdOf(sessionId));
         ticket.setSummary(summary);
         ticket.setStatus("OPEN");
         ticketMapper.insert(ticket);
