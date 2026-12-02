@@ -48,6 +48,7 @@ public class AdminController {
     private final com.ecom.ai.service.AiContentService aiContentService;
     private final com.ecom.ai.service.ProductSearchService productSearchService;
     private final com.ecom.ai.service.ReviewAnalysisService reviewAnalysisService;
+    private final com.ecom.ai.service.ChatQualityService chatQualityService;
 
     private User requireAdmin() {
         User u = userMapper.selectById(UserContext.require());
@@ -94,6 +95,9 @@ public class AdminController {
         m.put("待审核商品", productMapper.selectCount(new LambdaQueryWrapper<Product>()
                 .eq(Product::getAuditStatus, "PENDING")));
         m.put("高风险差评", reviewAnalysisService.countHighRisk());
+        Map<String, Object> quality = chatQualityService.stats();
+        m.put("质检会话数", quality.get("count"));
+        m.put("质检平均分", quality.get("avg"));
         return ResponseEntity.ok(m);
     }
 
@@ -258,6 +262,31 @@ public class AdminController {
             return denied(e);
         }
         return ResponseEntity.ok(reviewAnalysisService.analyzePending(limit));
+    }
+
+    // ============ AI 客服质检 ============
+
+    @GetMapping("/chat-quality")
+    public ResponseEntity<?> chatQuality(
+            @RequestParam(value = "limit", defaultValue = "20") int limit) {
+        try {
+            requireAdmin();
+        } catch (IllegalStateException e) {
+            return denied(e);
+        }
+        return ResponseEntity.ok(chatQualityService.list(limit));
+    }
+
+    /** 批量质检最近的会话（每次最多 10 条） */
+    @PostMapping("/chat-quality/analyze")
+    public ResponseEntity<?> analyzeChatQuality(
+            @RequestParam(value = "limit", defaultValue = "5") int limit) {
+        try {
+            requireAdmin();
+        } catch (IllegalStateException e) {
+            return denied(e);
+        }
+        return ResponseEntity.ok(chatQualityService.analyzePending(limit));
     }
 
     // ============ 商品监管 ============

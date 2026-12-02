@@ -3,6 +3,7 @@ package com.ecom.ai.controller;
 import com.ecom.ai.agent.ShopAssistant;
 import com.ecom.ai.security.AgentSessionRegistry;
 import com.ecom.ai.security.UserContext;
+import com.ecom.ai.service.ChatHistoryService;
 import com.ecom.ai.service.ProductContextService;
 import dev.langchain4j.service.TokenStream;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ public class AgentController {
     private final ShopAssistant shopAssistant;
     private final ProductContextService productContext;
     private final AgentSessionRegistry sessionRegistry;
+    private final ChatHistoryService chatHistoryService;
 
     /** 工具名 → 给用户看的提示语 */
     private static final Map<String, String> TOOL_LABEL = Map.of(
@@ -53,9 +55,12 @@ public class AgentController {
             sessionRegistry.bind(sessionId, UserContext.get());
         }
 
+        chatHistoryService.recordUser(sessionId, UserContext.get(), req.message());
+
         long start = System.currentTimeMillis();
         String answer = shopAssistant.chat(sessionId, req.message());
         long cost = System.currentTimeMillis() - start;
+        chatHistoryService.recordAssistant(sessionId, answer);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("sessionId", sessionId);
@@ -94,6 +99,10 @@ public class AgentController {
         // 让前端拿到 sessionId（首次对话时是后端生成的）
         send(emitter, "session", sid);
 
+        // 落库一份聊天记录，供平台端质检
+        chatHistoryService.recordUser(sid, UserContext.get(), message);
+        StringBuffer answerBuffer = new StringBuffer();
+
         TokenStream stream = shopAssistant.chatStream(sid, message);
 
         stream.beforeToolExecution(before ->
@@ -111,13 +120,18 @@ public class AgentController {
                         send(emitter, "products", productContext.get(sid));
                     }
                 })
-                .onPartialResponse(token -> send(emitter, "token", token))
+                .onPartialResponse(token -> {
+                    answerBuffer.append(token);
+                    send(emitter, "token", token);
+                })
                 .onCompleteResponse(resp -> {
+                    chatHistoryService.recordAssistant(sid, answerBuffer.toString());
                     send(emitter, "done", "[DONE]");
                     emitter.complete();
                 })
                 .onError(err -> {
                     log.error("Agent 流式调用失败", err);
+                    chatHistoryService.recordAssistant(sid, answerBuffer.toString());
                     send(emitter, "error",
                             err.getMessage() == null ? "服务暂时不可用" : err.getMessage());
                     emitter.complete();

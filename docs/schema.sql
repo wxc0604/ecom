@@ -150,6 +150,25 @@ CREATE TABLE `chat_message` (
   KEY `idx_session` (`session_id`)
 ) ENGINE=InnoDB COMMENT='消息';
 
+DROP TABLE IF EXISTS `chat_quality`;
+CREATE TABLE `chat_quality` (
+  `id`            BIGINT PRIMARY KEY AUTO_INCREMENT,
+  `session_id`    VARCHAR(64) NOT NULL,
+  `user_id`       BIGINT DEFAULT NULL,
+  `score`         INT NOT NULL COMMENT '综合分 0-100',
+  `accuracy`      INT DEFAULT NULL,
+  `resolution`    INT DEFAULT NULL,
+  `attitude`      INT DEFAULT NULL,
+  `efficiency`    INT DEFAULT NULL,
+  `tags`          VARCHAR(255) DEFAULT NULL,
+  `summary`       VARCHAR(500) DEFAULT NULL,
+  `suggestion`    VARCHAR(500) DEFAULT NULL,
+  `message_count` INT DEFAULT 0,
+  `created_at`    DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_session` (`session_id`),
+  KEY `idx_score` (`score`)
+) ENGINE=InnoDB COMMENT='AI 客服质检结果';
+
 -- ---------- 工单 ----------
 DROP TABLE IF EXISTS `ticket`;
 CREATE TABLE `ticket` (

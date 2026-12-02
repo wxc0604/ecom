@@ -23,6 +23,8 @@ const keyword = ref('')
 const toast = ref('')
 const riskReviews = ref([])
 const analyzingRisks = ref(false)
+const chatQualities = ref([])
+const qualityAnalyzing = ref(false)
 
 const menu = [
   { key: 'dashboard', label: '平台看板', icon: '📈' },
@@ -30,6 +32,7 @@ const menu = [
   { key: 'audit', label: '商品审核', icon: '✅' },
   { key: 'products', label: '商品监管', icon: '🔍' },
   { key: 'risks', label: '差评预警', icon: '⚠️' },
+  { key: 'quality', label: 'AI 质检', icon: '🧪' },
   { key: 'tickets', label: '工单处理', icon: '🎫' },
 ]
 
@@ -67,18 +70,20 @@ async function loadAll() {
     const ov = await apiFetch('/api/admin/overview')
     overview.value = ov.ok ? await ov.json() : null
 
-    const [sh, p, t, pd, rr] = await Promise.all([
+    const [sh, p, t, pd, rr, cq] = await Promise.all([
       apiFetch('/api/admin/shops').then((r) => (r.ok ? r.json() : [])),
       apiFetch('/api/admin/products').then((r) => (r.ok ? r.json() : [])),
       apiFetch('/api/admin/tickets').then((r) => (r.ok ? r.json() : [])),
       apiFetch(`/api/admin/products/audit?status=${auditTab.value}`).then((r) => (r.ok ? r.json() : [])),
       apiFetch('/api/admin/review-risks?limit=20').then((r) => (r.ok ? r.json() : [])),
+      apiFetch('/api/admin/chat-quality?limit=20').then((r) => (r.ok ? r.json() : [])),
     ])
     shops.value = sh
     products.value = p
     tickets.value = t
     auditList.value = pd
     riskReviews.value = rr
+    chatQualities.value = cq
   } catch (e) {
     error.value = e.message
   } finally {
@@ -123,6 +128,31 @@ async function analyzePendingReviews() {
     error.value = e.message
   } finally {
     analyzingRisks.value = false
+  }
+}
+
+const qualityDims = (q) => [
+  { label: '准确性', value: q.accuracy ?? 0 },
+  { label: '解决率', value: q.resolution ?? 0 },
+  { label: '服务态度', value: q.attitude ?? 0 },
+  { label: '效率', value: q.efficiency ?? 0 },
+]
+const scoreClass = (s) => (s >= 85 ? 'good' : s >= 60 ? 'mid' : 'bad')
+const dimColor = (v) => (v >= 85 ? '#22b573' : v >= 60 ? '#ff9f1c' : '#d9483b')
+const fmtTime = (v) => (v || '').replace('T', ' ').slice(0, 16)
+
+async function analyzeChatQuality() {
+  qualityAnalyzing.value = true
+  try {
+    const res = await apiFetch('/api/admin/chat-quality/analyze?limit=5', { method: 'POST' })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.error || 'AI 质检失败')
+    await loadAll()
+    flash(`AI 质检完成：成功 ${body['质检成功'] ?? 0}，失败 ${body['质检失败'] ?? 0}`)
+  } catch (e) {
+    error.value = e.message
+  } finally {
+    qualityAnalyzing.value = false
   }
 }
 
@@ -236,6 +266,7 @@ async function closeTicket(t) {
             <div class="kpi"><span class="ic2">💰</span><div><div class="k">GMV</div><div class="v">¥{{ stats?.GMV ?? 0 }}</div></div></div>
             <div class="kpi warn"><span class="ic2">⚠️</span><div><div class="k">待办</div><div class="v">{{ (stats?.['待处理工单'] ?? 0) + (stats?.['待审核商品'] ?? 0) }}</div></div></div>
             <div class="kpi danger"><span class="ic2">🚨</span><div><div class="k">高风险差评</div><div class="v">{{ stats?.['高风险差评'] ?? 0 }}</div></div></div>
+            <div class="kpi"><span class="ic2">🧪</span><div><div class="k">质检平均分</div><div class="v">{{ stats?.['质检平均分'] ?? 0 }}</div></div></div>
           </div>
 
           <div class="dash-grid">
@@ -426,6 +457,53 @@ async function closeTicket(t) {
           </div>
         </section>
 
+        <!-- AI 客服质检 -->
+        <section v-else-if="active === 'quality'">
+          <h1>AI 客服质检 <span class="h1-sub">准确性 · 解决率 · 服务态度 · 效率</span></h1>
+          <div class="risk-toolbar">
+            <span>
+              已质检 {{ chatQualities.length }} 个会话 · 平均 {{ stats?.['质检平均分'] ?? 0 }} 分
+            </span>
+            <button class="primary sm" :disabled="qualityAnalyzing" @click="analyzeChatQuality">
+              {{ qualityAnalyzing ? 'AI 质检中…' : '质检最近会话' }}
+            </button>
+          </div>
+
+          <div v-for="q in chatQualities" :key="q.sessionId" class="quality-card">
+            <div class="quality-top">
+              <span class="quality-score" :class="scoreClass(q.score)">
+                {{ q.score }}<small>分</small>
+              </span>
+              <div class="quality-head">
+                <b>{{ q.title }}</b>
+                <span class="quality-sub">
+                  会话 {{ (q.sessionId || '').slice(0, 8) }} · {{ q.messageCount }} 条消息 · {{ fmtTime(q.createdAt) }}
+                </span>
+              </div>
+              <div class="quality-tags">
+                <span v-for="t in q.tags" :key="t">{{ t }}</span>
+              </div>
+            </div>
+
+            <div class="quality-dims">
+              <div v-for="d in qualityDims(q)" :key="d.label" class="qd">
+                <span class="qd-label">{{ d.label }}</span>
+                <div class="qd-bar">
+                  <i :style="{ width: d.value + '%', background: dimColor(d.value) }"></i>
+                </div>
+                <span class="qd-num">{{ d.value }}</span>
+              </div>
+            </div>
+
+            <div class="quality-summary"><b>总结：</b>{{ q.summary }}</div>
+            <div v-if="q.suggestion" class="quality-suggest"><b>建议：</b>{{ q.suggestion }}</div>
+          </div>
+
+          <div v-if="!chatQualities.length" class="empty">
+            还没有质检数据。先在用户端和 AI 客服聊几句，再点上方按钮。
+          </div>
+        </section>
+
         <section v-else>
           <h1>工单处理</h1>
           <div v-for="t in tickets" :key="t.id" class="ticket">
@@ -591,6 +669,40 @@ h2 { font-size: 15px; margin: 26px 0 12px; }
 .risk-tags span { font-size: 11px; color: #8a8f99; background: #f4f5f7; border-radius: 999px; padding: 2px 8px; }
 .risk-ai { margin-top: 8px; font-size: 12px; color: #555; background: #f7f9ff; border-radius: 8px; padding: 8px 10px; }
 .risk-reply { margin-top: 6px; font-size: 12px; color: #2f80ed; background: #eef5ff; border-radius: 8px; padding: 8px 10px; }
+
+/* ---------- AI 客服质检 ---------- */
+.quality-card { background: #fff; border: 1px solid #eef0f3; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+.quality-top { display: flex; align-items: center; gap: 12px; }
+.quality-score {
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  font-weight: 700;
+  color: #fff;
+  background: #ff9f1c;
+}
+.quality-score small { font-size: 10px; margin-left: 1px; }
+.quality-score.good { background: #22b573; }
+.quality-score.mid { background: #ff9f1c; }
+.quality-score.bad { background: #d9483b; }
+.quality-head { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.quality-head b { font-size: 14px; color: #333; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quality-sub { font-size: 11px; color: #8a8f99; }
+.quality-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.quality-tags span { font-size: 11px; background: #f4f5f7; color: #8a8f99; border-radius: 999px; padding: 2px 8px; }
+.quality-dims { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin: 12px 0 8px; }
+.qd { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #8a8f99; }
+.qd-label { width: 48px; flex-shrink: 0; }
+.qd-bar { flex: 1; height: 6px; background: #f0f1f3; border-radius: 999px; overflow: hidden; }
+.qd-bar i { display: block; height: 100%; border-radius: 999px; }
+.qd-num { width: 22px; text-align: right; color: #555; }
+.quality-summary, .quality-suggest { font-size: 12px; color: #555; margin-top: 6px; background: #fafbfc; border-radius: 8px; padding: 7px 10px; }
+.quality-suggest { color: #2f80ed; background: #eef5ff; }
 .fade-enter-active, .fade-leave-active { transition: opacity .2s; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>
