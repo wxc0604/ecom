@@ -52,6 +52,41 @@ public class OrderService {
     private final CartItemMapper cartMapper;
     private final UserAddressMapper addressMapper;
     private final CouponService couponService;
+    private final com.ecom.ai.mapper.UserCouponMapper userCouponMapper;
+    private final com.ecom.ai.mapper.UserMapper userMapper;
+    private final com.ecom.ai.mapper.ShopMapper shopMapper;
+    private final MessageService messageService;
+    private final WalletService walletService;
+    private final SeckillService seckillService;
+
+    /** 积分抵扣规则：100 积分 = 1 元，最多抵订单金额的 20% */
+    private static final int POINTS_PER_YUAN = 100;
+    private static final BigDecimal MAX_POINTS_RATE = new BigDecimal("0.20");
+
+    private record PointsResult(int points, BigDecimal discount) {
+    }
+
+    private PointsResult applyPoints(Long userId, BigDecimal payable, int requestedPoints) {
+        if (requestedPoints <= 0) {
+            return new PointsResult(0, BigDecimal.ZERO);
+        }
+        com.ecom.ai.entity.User user = userMapper.selectById(userId);
+        int available = (user == null || user.getPoints() == null) ? 0 : user.getPoints();
+        int usable = Math.min(requestedPoints, available);
+
+        BigDecimal byPoints = BigDecimal.valueOf(usable)
+                .divide(BigDecimal.valueOf(POINTS_PER_YUAN), 2, java.math.RoundingMode.DOWN);
+        BigDecimal cap = payable.multiply(MAX_POINTS_RATE).setScale(2, java.math.RoundingMode.DOWN);
+        BigDecimal discount = byPoints.min(cap);
+
+        int used = discount.multiply(BigDecimal.valueOf(POINTS_PER_YUAN)).intValue();
+        if (used <= 0) {
+            return new PointsResult(0, BigDecimal.ZERO);
+        }
+        user.setPoints(available - used);
+        userMapper.updateById(user);
+        return new PointsResult(used, discount);
+    }
 
     /** 待确认订单信息，给前端渲染卡片用 */
     public record OrderDraft(String orderNo, Long skuId, String productName, String spec,
@@ -63,7 +98,7 @@ public class OrderService {
      */
     @Transactional
     public OrderDraft prepare(Long userId, String sessionId, Long skuId, int qty) {
-        return prepare(userId, sessionId, skuId, qty, null, null, null, null);
+        return prepare(userId, sessionId, skuId, qty, null, null, null, null, null, null, null, 0);
     }
 
     /**
@@ -74,7 +109,9 @@ public class OrderService {
      */
     @Transactional
     public OrderDraft prepare(Long userId, String sessionId, Long skuId, int qty,
-                              Long addressId, String payChannel, String remark, Long userCouponId) {
+                              Long addressId, String payChannel, String remark, Long userCouponId,
+                              String invoiceType, String invoiceTitle, String invoiceTaxNo,
+                              int usePoints) {
         if (qty <= 0) {
             throw new IllegalArgumentException("购买数量必须大于 0");
         }
@@ -96,7 +133,9 @@ public class OrderService {
             CouponService.CouponView coupon = couponService.requireUsable(userId, userCouponId, total);
             discount = couponService.calculate(coupon, total);
         }
-        BigDecimal payable = total.subtract(discount).max(BigDecimal.ZERO);
+        BigDecimal afterCoupon = total.subtract(discount).max(BigDecimal.ZERO);
+        PointsResult pointResult = applyPoints(userId, afterCoupon, usePoints);
+        BigDecimal payable = afterCoupon.subtract(pointResult.discount()).max(BigDecimal.ZERO);
         String orderNo = "SO" + LocalDateTime.now().format(NO_FMT)
                 + ThreadLocalRandom.current().nextInt(100, 1000);
 
@@ -120,7 +159,12 @@ public class OrderService {
         order.setStatus("DRAFT");
         order.setPayChannel(payChannel);
         order.setRemark(remark);
+        order.setInvoiceType(invoiceType == null || invoiceType.isBlank() ? "NONE" : invoiceType);
+        order.setInvoiceTitle(invoiceTitle);
+        order.setInvoiceTaxNo(invoiceTaxNo);
         order.setDiscountAmount(discount);
+        order.setPointsUsed(pointResult.points());
+        order.setPointsDiscount(pointResult.discount());
         order.setTotalAmount(payable);
         order.setCreatedAt(LocalDateTime.now());
         orderMapper.insert(order);
@@ -189,9 +233,11 @@ public class OrderService {
     @Transactional
     public OrderDraft directBuy(Long userId, String sessionId, Long skuId, int qty,
                                 Long addressId, String payChannel, String remark,
-                                Long userCouponId) {
+                                Long userCouponId, String invoiceType,
+                                String invoiceTitle, String invoiceTaxNo, int usePoints) {
         OrderDraft draft = prepare(userId, sessionId, skuId, qty,
-                addressId, payChannel, remark, userCouponId);
+                addressId, payChannel, remark, userCouponId,
+                invoiceType, invoiceTitle, invoiceTaxNo, usePoints);
         return confirm(draft.orderNo(), userId);
     }
 
@@ -264,6 +310,16 @@ public class OrderService {
 
         updateStatus(order.getId(), "REFUNDING");
 
+        // 通知商家有退款申请
+        if (order.getShopId() != null) {
+            com.ecom.ai.entity.Shop shop = shopMapper.selectById(order.getShopId());
+            if (shop != null) {
+                messageService.send(shop.getOwnerUserId(), "REFUND", "有新的退款申请",
+                        "订单 " + orderNo + " 申请退款 ¥" + order.getTotalAmount() + "，请及时处理",
+                        "refund:" + orderNo);
+            }
+        }
+
         log.info("退款申请已提交 {} 金额={}", orderNo, order.getTotalAmount());
         return String.format("已提交退款申请（申请编号 #%d），订单 %s，金额 %s 元，原因：%s。"
                         + "审核通过后 1-3 个工作日原路退回。",
@@ -299,13 +355,17 @@ public class OrderService {
 
     /** 订单摘要，给"我的订单"列表用 */
     public record OrderSummary(String orderNo, String status, String statusText,
-                               BigDecimal totalAmount, LocalDateTime createdAt,
+                               BigDecimal totalAmount, BigDecimal discountAmount,
+                               LocalDateTime createdAt, LocalDateTime payAt,
+                               LocalDateTime shipAt, LocalDateTime finishAt,
                                String receiver, String receiverPhone, String address,
-                               String payChannel, String remark, List<ItemView> items) {
+                               String payChannel, String remark,
+                               String invoiceType, String invoiceTitle, String invoiceTaxNo,
+                               List<ItemView> items) {
     }
 
     public record ItemView(String productName, String spec, Integer qty, BigDecimal price,
-                           Long productId, Long skuId) {
+                           Long productId, Long skuId, String coverUrl) {
     }
 
     /**
@@ -316,7 +376,9 @@ public class OrderService {
      */
     @Transactional
     public OrderSummary createFromCart(Long userId, Long addressId, String payChannel,
-                                       String remark, Long userCouponId) {
+                                       String remark, Long userCouponId,
+                                       String invoiceType, String invoiceTitle, String invoiceTaxNo,
+                                       int usePoints) {
         List<CartItem> cartItems = cartMapper.selectList(new LambdaQueryWrapper<CartItem>()
                 .eq(CartItem::getUserId, userId)
                 .eq(CartItem::getSelected, 1));
@@ -353,7 +415,9 @@ public class OrderService {
             CouponService.CouponView coupon = couponService.requireUsable(userId, userCouponId, total);
             discount = couponService.calculate(coupon, total);
         }
-        BigDecimal payable = total.subtract(discount).max(BigDecimal.ZERO);
+        BigDecimal afterCoupon = total.subtract(discount).max(BigDecimal.ZERO);
+        PointsResult points = applyPoints(userId, afterCoupon, usePoints);
+        BigDecimal payable = afterCoupon.subtract(points.discount()).max(BigDecimal.ZERO);
 
         String orderNo = "SO" + LocalDateTime.now().format(NO_FMT)
                 + ThreadLocalRandom.current().nextInt(100, 1000);
@@ -368,7 +432,12 @@ public class OrderService {
         order.setStatus("PENDING");
         order.setPayChannel(payChannel);
         order.setRemark(remark);
+        order.setInvoiceType(invoiceType == null || invoiceType.isBlank() ? "NONE" : invoiceType);
+        order.setInvoiceTitle(invoiceTitle);
+        order.setInvoiceTaxNo(invoiceTaxNo);
         order.setDiscountAmount(discount);
+        order.setPointsUsed(points.points());
+        order.setPointsDiscount(points.discount());
         order.setTotalAmount(payable);
         order.setCreatedAt(LocalDateTime.now());
         orderMapper.insert(order);
@@ -409,6 +478,63 @@ public class OrderService {
         return toSummary(order);
     }
 
+    // ============ 订单关闭（超时 / 主动取消） ============
+
+    /**
+     * 关闭超时未支付的订单：回滚库存 + 归还优惠券。
+     * 由 OrderTimeoutTask 定时调用。
+     */
+    @Transactional
+    public void closeExpired(Long orderId) {
+        Order order = orderMapper.selectById(orderId);
+        if (order == null || !"PENDING".equals(order.getStatus())) {
+            return;
+        }
+        restoreAndClose(order, "超时未支付，订单已自动关闭");
+    }
+
+    /**
+     * 用户主动取消待支付订单。
+     */
+    @Transactional
+    public void cancelPending(Long userId, String orderNo) {
+        Order order = findOwnOrder(userId, orderNo);
+        if (!"PENDING".equals(order.getStatus())) {
+            throw new IllegalStateException("当前状态是「" + statusText(order.getStatus())
+                    + "」，不能取消。已付款请申请退款。");
+        }
+        restoreAndClose(order, "用户主动取消订单");
+    }
+
+    /** 回滚库存 → 归还优惠券 → 订单置为已关闭 */
+    private void restoreAndClose(Order order, String reason) {
+        // 1. 库存回滚
+        List<OrderItem> items = orderItemMapper.selectList(
+                new LambdaQueryWrapper<OrderItem>().eq(OrderItem::getOrderId, order.getId()));
+        for (OrderItem item : items) {
+            skuMapper.update(null, new UpdateWrapper<Sku>()
+                    .setSql("stock = stock + " + item.getQty())
+                    .eq("id", item.getSkuId()));
+        }
+
+        // 2. 优惠券归还
+        userCouponMapper.update(null, new UpdateWrapper<com.ecom.ai.entity.UserCoupon>()
+                .set("status", "UNUSED")
+                .set("order_no", null)
+                .set("used_at", null)
+                .eq("order_no", order.getOrderNo())
+                .eq("status", "USED"));
+
+        // 3. 状态关闭
+        order.setStatus("CLOSED");
+        orderMapper.updateById(order);
+
+        // 4. 如果是秒杀订单，把活动名额退回 Redis
+        seckillService.restoreForOrder(order.getOrderNo());
+
+        log.info("订单 {} 已关闭（{}），回滚 {} 个商品行库存", order.getOrderNo(), reason, items.size());
+    }
+
     /** 模拟支付：待支付 → 已付款 */
     @Transactional
     public void pay(Long userId, String orderNo) {
@@ -416,10 +542,25 @@ public class OrderService {
         if (!"PENDING".equals(order.getStatus())) {
             throw new IllegalStateException("当前状态是「" + statusText(order.getStatus()) + "」，不能支付");
         }
+        // 余额支付先扣款，扣款失败直接抛异常，订单保持待支付
+        if ("BALANCE".equals(order.getPayChannel())) {
+            walletService.deduct(userId, order.getTotalAmount(), "订单支付 " + orderNo);
+        }
+
         order.setStatus("PAID");
         order.setPayAt(LocalDateTime.now());
         orderMapper.updateById(order);
         log.info("订单支付成功 {}", orderNo);
+
+        // 通知商家有新订单
+        if (order.getShopId() != null) {
+            com.ecom.ai.entity.Shop shop = shopMapper.selectById(order.getShopId());
+            if (shop != null) {
+                messageService.send(shop.getOwnerUserId(), "ORDER", "新订单待发货",
+                        "订单 " + orderNo + " 已付款，金额 ¥" + order.getTotalAmount() + "，请及时发货",
+                        "order:" + orderNo);
+            }
+        }
     }
 
     /** 模拟发货（正式版由商户端触发） */
@@ -439,6 +580,9 @@ public class OrderService {
         logistics.setDescription("商家已发货，顺丰速运已揽收");
         logistics.setHappenedAt(LocalDateTime.now());
         logisticsMapper.insert(logistics);
+
+        messageService.send(order.getUserId(), "ORDER", "你的包裹已发出",
+                "订单 " + orderNo + " 已发货，可在「我的订单」查看物流", "order:" + orderNo);
     }
 
     /** 确认收货：已发货 → 已完成 */
@@ -492,15 +636,21 @@ public class OrderService {
                 .stream()
                 .map(i -> {
                     Sku sku = skuMapper.selectById(i.getSkuId());
+                    Long productId = sku == null ? null : sku.getProductId();
+                    Product product = productId == null ? null : productMapper.selectById(productId);
                     return new ItemView(i.getProductName(), i.getSpec(), i.getQty(), i.getPrice(),
-                            sku == null ? null : sku.getProductId(), i.getSkuId());
+                            productId, i.getSkuId(),
+                            product == null ? null : product.getCoverUrl());
                 })
                 .toList();
 
         return new OrderSummary(order.getOrderNo(), order.getStatus(),
-                statusText(order.getStatus()), order.getTotalAmount(), order.getCreatedAt(),
+                statusText(order.getStatus()), order.getTotalAmount(), order.getDiscountAmount(),
+                order.getCreatedAt(), order.getPayAt(), order.getShipAt(), order.getFinishAt(),
                 order.getReceiver(), order.getReceiverPhone(), order.getAddress(),
-                order.getPayChannel(), order.getRemark(), items);
+                order.getPayChannel(), order.getRemark(),
+                order.getInvoiceType(), order.getInvoiceTitle(), order.getInvoiceTaxNo(),
+                items);
     }
 
     private Order findOwnOrder(Long userId, String orderNo) {

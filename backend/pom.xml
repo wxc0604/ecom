@@ -45,6 +45,12 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Redis：秒杀库存原子扣减 + 异步队列 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
         <!-- 认证与加密 -->
         <dependency>
             <groupId>org.springframework.security</groupId>
