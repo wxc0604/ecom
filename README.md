@@ -49,6 +49,7 @@
 - 商户管理：查看所有店铺与店主，冻结 / 解冻
 - 商品监管：全平台商品搜索，强制下架 / 恢复
 - **差评预警**：AI 分析全站评价，按风险等级展示差评、问题标签、摘要与建议回复；高风险自动给商户发站内信
+- **AI 客服质检**：对最近会话按准确性 / 解决率 / 服务态度 / 效率打分，展示标签、总结与改进建议
 - 工单处理：查看 AI 转人工的工单并关闭
 
 ### AI 客服
@@ -62,6 +63,7 @@
 - **成本统计**：`/api/stats` 实时累计 token 与预估费用
 - **商品语义搜索**：商品文案 → 1024 维向量，查询时余弦召回 + 关键词加成；阈值可配（`ai.search.min-score`），embedding 不可用自动降级为关键词
 - **差评情感预警**：新评价异步分析情绪/风险/标签/摘要/建议回复；1-2 星强制 HIGH，高风险给店主发站内信
+- **客服质检**：问答落库（`chat_session` / `chat_message`），平台端批量让 AI 给会话打分并给出改进建议
 
 ---
 
@@ -117,12 +119,14 @@ mysql -u root -p < docs/schema.sql
 mysql -u root -p < docs/migration-product-embedding.sql
 mysql -u root -p < docs/migration-seckill.sql
 mysql -u root -p < docs/migration-review-analysis.sql
+mysql -u root -p < docs/migration-chat-quality.sql
 mysql -u root -p < docs/seed-more-products.sql
 mysql -u root -p < docs/seed-merchant.sql
 mysql -u root -p < docs/seed-review.sql
 mysql -u root -p < docs/seed-coupon.sql
 mysql -u root -p < docs/seed-reviews-demo.sql
 mysql -u root -p < docs/seed-rich-desc.sql
+mysql -u root -p < docs/seed-products-v2.sql  # 清理重复手机/异常商品 + 新增 13 个商品（只执行一次）
 mysql -u root -p < docs/seed-seckill.sql   # 3 场演示秒杀（含 1 场即将开始）
 ```
 
@@ -199,6 +203,7 @@ curl -X POST http://localhost:8080/api/rag/ingest
 | 优惠券 | `GET /api/coupons`、`POST /api/coupons/{id}/receive`、`GET /api/coupons/usable` |
 | 评价 | `GET /api/reviews/product/{id}`、`GET .../summary`、`POST /api/reviews` |
 | 差评预警 | `GET /api/admin/review-risks`、`POST /api/admin/reviews/analyze-pending`、`POST /api/merchant/reviews/analyze-pending` |
+| AI 质检 | `GET /api/admin/chat-quality`、`POST /api/admin/chat-quality/analyze` |
 | 商户 | `/api/merchant/{shop,products,orders,refunds,reviews,coupons,stats}` |
 | 平台 | `/api/admin/{stats,shops,products,tickets}` |
 
@@ -254,6 +259,7 @@ Redis 只负责挡住瞬时流量，订单和库存最终以 MySQL 为准；DB �
 `user` `user_address` `shop` `product` `sku` `cart_item` `orders` `order_item` `order_logistics`
 `coupon_template` `user_coupon` `review` `refund` `ticket` `kb_document` `kb_chunk`
 `product_embedding`（商品向量索引） `seckill_activity` `seckill_record` `review_analysis`（AI 评价分析）
+`chat_session` `chat_message` `chat_quality`（聊天记录 + AI 质检）
 
 ## AI 评测
 
@@ -289,6 +295,7 @@ ecom-ai/
 │   │                MerchantService · RagService · VectorStoreService · ProductSearchService
 │   │                ProductEnrichmentService · RecommendationService · SeckillService
 │   │                ReviewAnalysisService（AI 差评预警）
+│   │                ChatHistoryService · ChatQualityService（聊天落库 + AI 质检）
 │   ├── task/        OrderTimeoutTask · SeckillOrderConsumer（Redis List 消费者）
 │   └── security/    JwtUtil · AuthInterceptor · UserContext · AgentSessionRegistry
 ├── frontend/src/components/
@@ -328,7 +335,7 @@ ecom-ai/
 - [ ] 管理后台知识库上传（PDF → 自动切块入库）
 - [x] AI 商品文案生成
 - [x] 评论情感分析 / 差评预警（AI 风险分级 + 站内信）
-- [ ] AI 客服质检（会话打分）
+- [x] AI 客服质检（会话四维打分 + 改进建议）
 
 ## License
 
