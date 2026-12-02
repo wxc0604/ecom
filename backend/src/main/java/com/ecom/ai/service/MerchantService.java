@@ -46,6 +46,33 @@ public class MerchantService {
     private final OrderLogisticsMapper logisticsMapper;
     private final RefundMapper refundMapper;
     private final CouponService couponService;
+    private final MessageService messageService;
+    private final AiContentService aiContentService;
+    private final ProductSearchService productSearchService;
+    private final com.ecom.ai.mapper.ShopFollowMapper shopFollowMapper;
+    private final com.ecom.ai.mapper.UserMapper userMapper;
+
+    /** 粉丝列表 */
+    public List<Map<String, Object>> followers(Long userId) {
+        Shop shop = requireShop(userId);
+        List<com.ecom.ai.entity.ShopFollow> list = shopFollowMapper.selectList(
+                new LambdaQueryWrapper<com.ecom.ai.entity.ShopFollow>()
+                        .eq(com.ecom.ai.entity.ShopFollow::getShopId, shop.getId())
+                        .orderByDesc(com.ecom.ai.entity.ShopFollow::getId)
+                        .last("limit 50"));
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (com.ecom.ai.entity.ShopFollow f : list) {
+            com.ecom.ai.entity.User u = userMapper.selectById(f.getUserId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("nickname", u == null ? "匿名用户" : u.getNickname());
+            m.put("phone", u == null || u.getPhone() == null ? ""
+                    : u.getPhone().substring(0, 3) + "****" + u.getPhone().substring(7));
+            m.put("createdAt", f.getCreatedAt());
+            result.add(m);
+        }
+        return result;
+    }
 
     public record CouponRequest(String name, String type, BigDecimal threshold,
                                 BigDecimal amount, BigDecimal discount, Integer total) {
@@ -135,11 +162,16 @@ public class MerchantService {
         product.setDescription(req.description());
         product.setSellingPoints(req.sellingPoints());
         product.setPrice(req.price());
+        // 没传图片时，按类目给一张对应的占位图（避免所有新商品长得一模一样）
         product.setCoverUrl(req.coverUrl() == null || req.coverUrl().isBlank()
-                ? "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&h=300&fit=crop"
+                ? defaultCover(req.category())
                 : req.coverUrl());
-        product.setStatus(1);
+        // 先落库为待审核，随后立即跑 AI 审核
+        product.setStatus(0);
+        product.setAuditStatus("PENDING");
         productMapper.insert(product);
+
+        autoAudit(product);
 
         List<SkuRequest> skus = req.skus();
         if (skus == null || skus.isEmpty()) {
@@ -156,6 +188,7 @@ public class MerchantService {
         }
 
         log.info("店铺 {} 新建商品 {} ({} 个规格)", shop.getId(), product.getName(), skus.size());
+        productSearchService.refreshAsync(product);
         return product;
     }
 
@@ -172,6 +205,7 @@ public class MerchantService {
         if (req.coverUrl() != null && !req.coverUrl().isBlank()) product.setCoverUrl(req.coverUrl());
 
         productMapper.updateById(product);
+        productSearchService.refreshAsync(product);
         return product;
     }
 
@@ -181,6 +215,7 @@ public class MerchantService {
         Product product = requireOwnProduct(userId, productId);
         product.setStatus(onShelf ? 1 : 0);
         productMapper.updateById(product);
+        productSearchService.refreshAsync(product);
     }
 
     public List<Sku> productSkus(Long userId, Long productId) {
@@ -217,6 +252,52 @@ public class MerchantService {
         requireOwnProduct(userId, sku.getProductId());
         sku.setPrice(price);
         skuMapper.updateById(sku);
+    }
+
+    /**
+     * 发布后自动 AI 审核：
+     * - 通过 → 直接上架（商家无需等待人工）
+     * - 不通过 → 保持待审核，转人工复核
+     * - AI 服务异常 → 同样转人工，不阻塞发布
+     */
+    private void autoAudit(Product product) {
+        try {
+            Map<String, Object> result = aiContentService.auditProduct(
+                    product.getName(), product.getCategory(), product.getBrand(),
+                    product.getPrice(), product.getDescription());
+
+            boolean pass = Boolean.TRUE.equals(result.get("pass"));
+            String reason = String.valueOf(result.get("reason"));
+
+            product.setAuditStatus(pass ? "APPROVED" : "PENDING");
+            product.setStatus(pass ? 1 : 0);
+            product.setAuditRemark(reason);
+            productMapper.updateById(product);
+
+            log.info("自动 AI 审核「{}」：{}（{}）", product.getName(),
+                    pass ? "通过并上架" : "转人工复核", reason);
+        } catch (Exception e) {
+            log.warn("自动 AI 审核失败，转人工：{}", e.getMessage());
+            product.setAuditRemark("AI 审核暂不可用，等待人工审核");
+            productMapper.updateById(product);
+        }
+    }
+
+    /** 类目 → 默认商品图（无 AI 图时的兜底，避免所有商品用同一张） */
+    private static final java.util.Map<String, String> CATEGORY_COVERS = java.util.Map.ofEntries(
+            java.util.Map.entry("数码", "https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=400&h=300&fit=crop"),
+            java.util.Map.entry("家居", "https://images.unsplash.com/photo-1584100936595-c0654b55a2e2?w=400&h=300&fit=crop"),
+            java.util.Map.entry("厨房", "https://images.unsplash.com/photo-1556911220-bff31c812dba?w=400&h=300&fit=crop"),
+            java.util.Map.entry("鞋靴", "https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=400&h=300&fit=crop"),
+            java.util.Map.entry("箱包", "https://images.unsplash.com/photo-1553062407-98eeb64c6a62?w=400&h=300&fit=crop"),
+            java.util.Map.entry("服饰", "https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=400&h=300&fit=crop"),
+            java.util.Map.entry("食品", "https://images.unsplash.com/photo-1447933601403-0c6688de566e?w=400&h=300&fit=crop"),
+            java.util.Map.entry("美妆", "https://images.unsplash.com/photo-1556228720-195a672e8a03?w=400&h=300&fit=crop")
+    );
+
+    private String defaultCover(String category) {
+        return CATEGORY_COVERS.getOrDefault(category,
+                "https://images.unsplash.com/photo-1523275335684-37898b6baf30?w=400&h=300&fit=crop");
     }
 
     private Product requireOwnProduct(Long userId, Long productId) {
@@ -288,6 +369,10 @@ public class MerchantService {
         l.setDescription("商家已发货，顺丰速运已揽收");
         l.setHappenedAt(LocalDateTime.now());
         logisticsMapper.insert(l);
+
+        messageService.send(order.getUserId(), "ORDER", "你的包裹已发出",
+                "订单 " + orderNo + " 已由「" + shop.getName() + "」发出，可在「我的订单」查看物流",
+                "order:" + orderNo);
 
         log.info("商家 {} 发货订单 {}", shop.getId(), orderNo);
     }
@@ -405,6 +490,109 @@ public class MerchantService {
         return refund;
     }
 
+    // ============ 库存预警 ============
+
+    /** 库存低于阈值的 SKU */
+    public List<Map<String, Object>> lowStock(Long userId, int threshold) {
+        Shop shop = requireShop(userId);
+        List<Product> products = productMapper.selectList(
+                new LambdaQueryWrapper<Product>().eq(Product::getShopId, shop.getId()));
+        if (products.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Product> map = new LinkedHashMap<>();
+        products.forEach(p -> map.put(p.getId(), p));
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (Sku sku : skuMapper.selectList(new LambdaQueryWrapper<Sku>()
+                .in(Sku::getProductId, products.stream().map(Product::getId).toList())
+                .lt(Sku::getStock, threshold)
+                .orderByAsc(Sku::getStock))) {
+            Product p = map.get(sku.getProductId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("skuId", sku.getId());
+            m.put("productId", sku.getProductId());
+            m.put("productName", p == null ? "" : p.getName());
+            m.put("spec", sku.getSpec());
+            m.put("stock", sku.getStock());
+            m.put("price", sku.getPrice());
+            result.add(m);
+        }
+        return result;
+    }
+
+    /** 热销商品 Top N（按成交金额） */
+    public List<Map<String, Object>> topProducts(Long userId, int limit) {
+        Shop shop = requireShop(userId);
+        List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .eq(Order::getShopId, shop.getId())
+                .in(Order::getStatus, List.of("PAID", "SHIPPED", "DELIVERED")));
+        if (orders.isEmpty()) {
+            return List.of();
+        }
+        List<Long> orderIds = orders.stream().map(Order::getId).toList();
+        List<OrderItem> items = orderItemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
+                .in(OrderItem::getOrderId, orderIds));
+
+        Map<String, int[]> qtyMap = new LinkedHashMap<>();
+        Map<String, BigDecimal> amountMap = new LinkedHashMap<>();
+        for (OrderItem it : items) {
+            String name = it.getProductName() == null ? "未知商品" : it.getProductName();
+            qtyMap.computeIfAbsent(name, k -> new int[1])[0] += it.getQty();
+            amountMap.merge(name, it.getPrice().multiply(BigDecimal.valueOf(it.getQty())), BigDecimal::add);
+        }
+
+        return amountMap.entrySet().stream()
+                .sorted((a, b) -> b.getValue().compareTo(a.getValue()))
+                .limit(limit)
+                .map(e -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("name", e.getKey());
+                    m.put("qty", qtyMap.get(e.getKey())[0]);
+                    m.put("amount", e.getValue());
+                    return m;
+                })
+                .toList();
+    }
+
+    // ============ 销售趋势 ============
+
+    /** 近 N 天每日销售额与订单数 */
+    public List<Map<String, Object>> salesTrend(Long userId, int days) {
+        Shop shop = requireShop(userId);
+        LocalDateTime from = LocalDateTime.now().minusDays(days - 1).withHour(0).withMinute(0).withSecond(0);
+
+        List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+                .eq(Order::getShopId, shop.getId())
+                .in(Order::getStatus, List.of("PAID", "SHIPPED", "DELIVERED"))
+                .ge(Order::getCreatedAt, from));
+
+        Map<String, BigDecimal> amountByDay = new LinkedHashMap<>();
+        Map<String, Integer> countByDay = new LinkedHashMap<>();
+        for (int i = days - 1; i >= 0; i--) {
+            String d = LocalDateTime.now().minusDays(i).toLocalDate().toString();
+            amountByDay.put(d, BigDecimal.ZERO);
+            countByDay.put(d, 0);
+        }
+        for (Order o : orders) {
+            String d = o.getCreatedAt().toLocalDate().toString();
+            if (amountByDay.containsKey(d)) {
+                amountByDay.put(d, amountByDay.get(d).add(o.getTotalAmount()));
+                countByDay.put(d, countByDay.get(d) + 1);
+            }
+        }
+
+        List<Map<String, Object>> result = new ArrayList<>();
+        amountByDay.forEach((d, amt) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("date", d.substring(5)); // MM-dd
+            m.put("amount", amt);
+            m.put("orders", countByDay.get(d));
+            result.add(m);
+        });
+        return result;
+    }
+
     // ============ 数据看板 ============
 
     public Map<String, Object> stats(Long userId) {
@@ -428,6 +616,11 @@ public class MerchantService {
         m.put("shopName", shop.getName());
         m.put("在售商品", products.stream().filter(p -> p.getStatus() != null && p.getStatus() == 1).count());
         m.put("全部商品", products.size());
+        m.put("待审核商品", products.stream()
+                .filter(p -> "PENDING".equals(p.getAuditStatus())).count());
+        m.put("粉丝数", shopFollowMapper.selectCount(
+                new LambdaQueryWrapper<com.ecom.ai.entity.ShopFollow>()
+                        .eq(com.ecom.ai.entity.ShopFollow::getShopId, shop.getId())));
         m.put("订单总数", orders.size());
         m.put("待发货", pendingShip);
         m.put("待处理退款", refunds(userId, "PENDING").size());

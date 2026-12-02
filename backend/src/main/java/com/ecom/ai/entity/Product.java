@@ -27,6 +27,11 @@ public class Product {
     private BigDecimal price;
     private String coverUrl;
     private Integer status;
+
+    /** PENDING / APPROVED / REJECTED */
+    private String auditStatus;
+    private String auditRemark;
+
     private LocalDateTime createdAt;
 
     // ===== 非数据库字段，列表接口计算后返回 =====
@@ -42,4 +47,16 @@ public class Product {
     /** 好评率（4-5 星占比，百分比整数） */
     @TableField(exist = false)
     private Integer goodRate;
+
+    /** 累计销量（已付款订单的商品件数） */
+    @TableField(exist = false)
+    private Integer soldCount;
+
+    /** 语义匹配度（百分比整数），只有语义搜索接口会返回 */
+    @TableField(exist = false)
+    private Integer matchScore;
+
+    /** 推荐理由，只有推荐接口会返回 */
+    @TableField(exist = false)
+    private String recommendReason;
 }
