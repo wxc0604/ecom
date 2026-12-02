@@ -1,39 +1,365 @@
 <script setup>
-import { ref, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import ChatWidget from './components/ChatWidget.vue'
-import BuyModal from './components/BuyModal.vue'
 import LoginModal from './components/LoginModal.vue'
 import CartDrawer from './components/CartDrawer.vue'
-import OrdersModal from './components/OrdersModal.vue'
 import MerchantPanel from './components/MerchantPanel.vue'
 import ProfileModal from './components/ProfileModal.vue'
 import ProductDetailModal from './components/ProductDetailModal.vue'
 import CheckoutModal from './components/CheckoutModal.vue'
 import CouponCenter from './components/CouponCenter.vue'
+import MessagesModal from './components/MessagesModal.vue'
+import ShopDirectory from './components/ShopDirectory.vue'
+import NoticeModal from './components/NoticeModal.vue'
 import AdminPanel from './components/AdminPanel.vue'
-import { chatStore, authStore, apiFetch } from './store'
+import { chatStore, authStore, rankStore, apiFetch } from './store'
 
 // 商品从后端加载，不再前端硬编码
 const products = ref([])
 const productsLoading = ref(true)
+
+// 首页榜单数据（不受搜索/分类筛选影响）
+const allProducts = ref([])
+const recommend = ref([])
+const bannerIdx = ref(0)
+const hoverBanner = ref(false)
+let bannerTimer = null
+
+// ---------- 秒杀 ----------
+const seckillActivities = ref([])
+const seckillNow = ref(Date.now())
+const seckillGrabbing = ref({})
+const seckillToast = ref('')
+let seckillTimer = null
+let seckillRefreshTimer = null
+let toastTimer = null
+
+function showToast(msg) {
+  seckillToast.value = msg
+  if (toastTimer) clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (seckillToast.value = ''), 4500)
+}
+
+const toTime = (v) => (v ? new Date(v).getTime() : 0)
+
+function seckillState(a) {
+  const now = seckillNow.value
+  if (a.state === 'OFFLINE' || now > toTime(a.endAt)) return 'ENDED'
+  if (now < toTime(a.startAt)) return 'UPCOMING'
+  if ((a.remaining ?? 0) <= 0) return 'SOLD_OUT'
+  return 'ACTIVE'
+}
+
+function seckillStateLabel(a) {
+  return { UPCOMING: '即将开始', ACTIVE: '抢购中', SOLD_OUT: '已抢光', ENDED: '已结束' }[seckillState(a)]
+}
+
+function seckillSoldPct(a) {
+  return a.totalStock ? Math.min(100, Math.round(((a.sold || 0) * 100) / a.totalStock)) : 0
+}
+
+function countdownText(a) {
+  const target = seckillState(a) === 'UPCOMING' ? toTime(a.startAt) : toTime(a.endAt)
+  const diff = Math.max(0, target - seckillNow.value)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${pad(Math.floor(diff / 3600000))}:${pad(Math.floor((diff % 3600000) / 60000))}:${pad(Math.floor((diff % 60000) / 1000))}`
+}
+
+function seckillButtonText(a) {
+  if (seckillGrabbing.value[a.id]) return '排队中…'
+  return { UPCOMING: '即将开始', ACTIVE: '立即抢', SOLD_OUT: '已抢光', ENDED: '已结束' }[seckillState(a)]
+}
+
+function canGrab(a) {
+  return seckillState(a) === 'ACTIVE' && !seckillGrabbing.value[a.id]
+}
+
+async function loadSeckill() {
+  try {
+    const res = await fetch('/api/seckill/activities')
+    if (res.ok) seckillActivities.value = await res.json()
+  } catch {
+    /* 忽略 */
+  }
+}
+
+async function pollSeckillResult(a) {
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 700))
+    try {
+      const res = await apiFetch(`/api/seckill/result/${a.id}`)
+      if (!res.ok) continue
+      const body = await res.json()
+      if (body.status === 'SUCCESS') {
+        showToast(`抢购成功，订单 ${body.orderNo} 已生成`)
+        loadSeckill()
+        showProfile.value = true
+        return
+      }
+      if (body.status === 'FAILED') {
+        showToast(`抢购失败：${body.failReason || '名额已退回，可以重试'}`)
+        loadSeckill()
+        return
+      }
+    } catch {
+      /* 继续轮询 */
+    }
+  }
+  showToast('订单生成中，请稍后到「我的订单」查看')
+}
+
+async function grabSeckill(a) {
+  if (!authStore.token) {
+    requireLogin(() => grabSeckill(a), '登录后才能参与秒杀')
+    return
+  }
+  if (!canGrab(a)) return
+  seckillGrabbing.value = { ...seckillGrabbing.value, [a.id]: true }
+  try {
+    const res = await apiFetch(`/api/seckill/${a.id}/grab`, { method: 'POST' })
+    const body = await res.json()
+    if (!res.ok) {
+      showToast(body.error || '抢购失败，请重试')
+      return
+    }
+    if (body.status === 'SOLD_OUT') {
+      a.remaining = 0
+      showToast(body.message || '已经抢光啦')
+      return
+    }
+    if (body.status === 'DUPLICATE') {
+      showToast(body.message || '你已参与过本场秒杀')
+      return
+    }
+    showToast(body.message || '抢到了！正在生成订单…')
+    await pollSeckillResult(a)
+  } catch (e) {
+    showToast(e.message || '网络异常，请重试')
+  } finally {
+    seckillGrabbing.value = { ...seckillGrabbing.value, [a.id]: false }
+  }
+}
+
+/** 按销量排序取前 N */
+const topSelling = computed(() =>
+  [...allProducts.value].sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0)).slice(0, 8)
+)
+const hotRank = computed(() =>
+  [...allProducts.value].sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0)).slice(0, 10)
+)
+
+/** 好评榜：至少有 1 条评价，按好评率、均分排序 */
+const goodRank = computed(() =>
+  [...allProducts.value]
+    .filter((p) => (p.reviewCount || 0) > 0)
+    .sort((a, b) => (b.goodRate || 0) - (a.goodRate || 0) || (b.avgScore || 0) - (a.avgScore || 0))
+    .slice(0, 10)
+)
+
+/** 新品榜：按上架先后 */
+const newRank = computed(() =>
+  [...allProducts.value].sort((a, b) => b.id - a.id).slice(0, 10)
+)
+
+/** 商品 → 它上过的榜单标签 */
+const rankBadges = computed(() => {
+  const map = {}
+  const put = (list, text, cls) =>
+    list.value.forEach((p, i) => {
+      ;(map[p.id] = map[p.id] || []).push({ text: `${text} TOP${i + 1}`, cls })
+    })
+  put(hotRank, '热销', 'hot')
+  put(goodRank, '好评', 'good')
+  put(newRank, '新品', 'new')
+  return map
+})
+
+function badgesOf(id) {
+  return rankBadges.value[id] || []
+}
+
+function topBadge(id) {
+  const list = badgesOf(id)
+  return list.length ? list[0] : null
+}
+
+// 同步给详情页用
+watch(allProducts, (list) => {
+  rankStore.hot = [...list].sort((a, b) => (b.soldCount || 0) - (a.soldCount || 0)).slice(0, 10)
+  rankStore.good = [...list]
+    .filter((p) => (p.reviewCount || 0) > 0)
+    .sort((a, b) => (b.goodRate || 0) - (a.goodRate || 0) || (b.avgScore || 0) - (a.avgScore || 0))
+    .slice(0, 10)
+  rankStore.newest = [...list].sort((a, b) => b.id - a.id).slice(0, 10)
+})
+
+async function loadAllProducts() {
+  try {
+    const res = await fetch('/api/products?size=100')
+    if (res.ok) allProducts.value = await res.json()
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 猜你喜欢：登录后按浏览/收藏个性化，游客返回热销 */
+async function loadRecommend() {
+  try {
+    const res = await apiFetch('/api/recommendations/home?limit=8')
+    if (res.ok) recommend.value = await res.json()
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function nextBanner() {
+  if (topSelling.value.length) bannerIdx.value = (bannerIdx.value + 1) % topSelling.value.length
+}
+function prevBanner() {
+  const n = topSelling.value.length
+  if (n) bannerIdx.value = (bannerIdx.value - 1 + n) % n
+}
+function gotoBanner(i) {
+  bannerIdx.value = i
+}
+
+onUnmounted(() => {
+  if (bannerTimer) clearInterval(bannerTimer)
+  if (seckillTimer) clearInterval(seckillTimer)
+  if (seckillRefreshTimer) clearInterval(seckillRefreshTimer)
+  if (toastTimer) clearTimeout(toastTimer)
+})
 const categories = ref([])
 const activeCategory = ref('')
 const keyword = ref('')
 const sort = ref('default')
+const searchHistory = ref(JSON.parse(localStorage.getItem('ecom_search_history') || '[]'))
+const showHistory = ref(false)
 
-function pickCategory(name) {
-  activeCategory.value = name === '全部' ? '' : name
+function rememberSearch(kw) {
+  const k = kw.trim()
+  if (!k) return
+  const list = [k, ...searchHistory.value.filter((x) => x !== k)].slice(0, 8)
+  searchHistory.value = list
+  localStorage.setItem('ecom_search_history', JSON.stringify(list))
+}
+
+function clearSearchHistory() {
+  searchHistory.value = []
+  localStorage.removeItem('ecom_search_history')
+  showHistory.value = false
+}
+
+function pickSearch(kw) {
+  keyword.value = kw
+  showHistory.value = false
   loadProducts()
 }
 
-const buyTarget = ref(null)
+function doSearch() {
+  rememberSearch(keyword.value)
+  showHistory.value = false
+  loadProducts()
+}
+
+/** home | list */
+const page = ref('home')
+
+function pickCategory(name) {
+  goList(name === '全部' ? '' : name)
+}
+
+/** 跳到独立的全商品页（无广告、无榜单） */
+function goList(cat = '') {
+  activeCategory.value = cat
+  keyword.value = ''      // 切分类时清空搜索词，避免"分类+旧关键词"筛出空结果
+  sort.value = 'default'
+  page.value = 'list'
+  // 写入地址栏，方便刷新/后退
+  history.replaceState(null, '', cat ? `#/list?category=${encodeURIComponent(cat)}` : '#/list')
+  loadProducts()
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+function backHome() {
+  page.value = 'home'
+  history.replaceState(null, '', location.pathname + location.search)
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 const showLogin = ref(false)
+const loginRole = ref('USER')
+const loginHint = ref('')
+const pendingAction = ref(null)
+
+/** 需要登录的操作统一走这里：未登录则弹窗，登录成功后自动继续 */
+function requireLogin(action, hint = '', role = 'USER') {
+  if (authStore.token) {
+    if (action) action()
+    return
+  }
+  pendingAction.value = action
+  loginHint.value = hint
+  loginRole.value = role
+  showLogin.value = true
+}
+
+function openLogin(role = 'USER', hint = '') {
+  loginRole.value = role
+  loginHint.value = hint
+  pendingAction.value = null
+  showLogin.value = true
+}
+
+function onLoginSuccess({ user, role }) {
+  showLogin.value = false
+  if (role === 'MERCHANT') showMerchant.value = true
+  if (role === 'ADMIN') showAdmin.value = true
+
+  const act = pendingAction.value
+  pendingAction.value = null
+  if (act) act()
+}
+
+function openCart() {
+  requireLogin(() => (showCart.value = true), '登录后才能查看购物车')
+}
+function openOrders() {
+  requireLogin(() => (showOrders.value = true), '登录后才能查看订单')
+}
+function openProfile() {
+  requireLogin(() => (showProfile.value = true), '登录后才能进入个人中心')
+}
+function openCoupons() {
+  requireLogin(() => (showCoupons.value = true), '登录后才能领券')
+}
+function openMessages() {
+  requireLogin(() => (showMessages.value = true), '登录后才能查看消息')
+}
 const showCart = ref(false)
 const showOrders = ref(false)
 const showMerchant = ref(false)
 const showAdmin = ref(false)
 const showProfile = ref(false)
 const showCoupons = ref(false)
+const showMessages = ref(false)
+const showShopDir = ref(false)
+const showNotice = ref(false)
+const showCatPanel = ref(false)
+const unread = ref(0)
+
+async function loadUnread() {
+  if (!authStore.token) {
+    unread.value = 0
+    return
+  }
+  try {
+    const res = await apiFetch('/api/messages/unread')
+    if (res.ok) unread.value = (await res.json()).count || 0
+  } catch {
+    /* 忽略 */
+  }
+}
 const detailProduct = ref(null)
 const checkout = ref(null) // { source, items, skuId }
 const cartCount = ref(0)
@@ -51,17 +377,24 @@ async function loadCartCount() {
   }
 }
 
-watch(() => authStore.token, loadCartCount)
+watch(() => authStore.token, () => {
+  loadCartCount()
+  loadUnread()
+  loadRecommend()
+})
 
 async function loadProducts() {
   productsLoading.value = true
   try {
+    const q = keyword.value.trim()
     const params = new URLSearchParams()
     if (activeCategory.value) params.set('category', activeCategory.value)
-    if (keyword.value.trim()) params.set('keyword', keyword.value.trim())
+    if (q) params.set('q', q)
     if (sort.value !== 'default') params.set('sort', sort.value)
 
-    const res = await fetch(`/api/products?${params}`)
+    // 有关键词时走语义搜索；后端 embedding 不可用时会自动降级为关键词
+    const url = q ? '/api/products/search' : '/api/products'
+    const res = await fetch(`${url}?${params}`)
     if (res.ok) products.value = await res.json()
   } catch {
     /* 忽略 */
@@ -81,11 +414,41 @@ async function loadCategories() {
 
 onMounted(() => {
   loadCartCount()
+  loadUnread()
   loadCategories()
   loadProducts()
+  loadAllProducts()
+  loadRecommend()
+  loadSeckill()
+
+  // 秒杀倒计时 + 库存定时刷新
+  seckillTimer = setInterval(() => (seckillNow.value = Date.now()), 1000)
+  seckillRefreshTimer = setInterval(loadSeckill, 30000)
+
+  // 广告位每 8 秒自动切换（鼠标悬停时暂停）
+  bannerTimer = setInterval(() => {
+    if (!hoverBanner.value) nextBanner()
+  }, 8000)
   // 商家/平台后台走独立入口，普通用户端不出现入口按钮
   if (location.hash === '#merchant') showMerchant.value = true
   if (location.hash === '#admin') showAdmin.value = true
+
+  // 支持直接访问 #/list?category=数码 这类地址
+  if (location.hash.startsWith('#/list')) {
+    const m = location.hash.match(/category=([^&]+)/)
+    const cat = m ? decodeURIComponent(m[1]) : ''
+    activeCategory.value = cat
+    page.value = 'list'
+    loadProducts()
+  }
+})
+
+/** 聊天里的商品卡片 → 打开详情 */
+watch(() => chatStore.openProduct, (p) => {
+  if (p) {
+    detailProduct.value = p
+    chatStore.openProduct = null
+  }
 })
 
 watch([showMerchant, showAdmin], ([m, a]) => {
@@ -98,9 +461,15 @@ function onDetailBuy(p) {
   buyTarget.value = p
 }
 
-/** BuyModal 选完规格 → 进收银台 */
+/** 从收藏/足迹里点商品 → 打开详情 */
+function onProfileProduct(p) {
+  showProfile.value = false
+  detailProduct.value = p
+}
+
+/** 详情页选完规格点「立即购买」→ 进收银台 */
 function onDirectBuy(payload) {
-  buyTarget.value = null
+  detailProduct.value = null
   checkout.value = {
     source: 'direct',
     skuId: payload.skuId,
@@ -122,8 +491,9 @@ function onCartCheckout(items) {
   checkout.value = { source: 'cart', items }
 }
 
+/** 立即购买 = 打开与点卡片相同的详情页 */
 function buy(p) {
-  buyTarget.value = p
+  detailProduct.value = p
 }
 
 function ask(p) {
@@ -148,21 +518,222 @@ function ask(p) {
           <button class="nav-btn" @click="showCart = true">
             购物车<sup v-if="cartCount">{{ cartCount }}</sup>
           </button>
-          <button class="nav-btn" @click="showCoupons = true">优惠券</button>
-          <button class="nav-btn" @click="showOrders = true">我的订单</button>
-          <button class="nav-btn profile-btn" @click="showProfile = true">
+          <button class="nav-btn bell" @click="openMessages">
+            🔔<sup v-if="unread">{{ unread > 99 ? '99+' : unread }}</sup>
+          </button>
+          <button class="nav-btn" @click="openCoupons">优惠券</button>
+          <button class="nav-btn profile-btn" @click="openProfile">
             <span class="mini-avatar">{{ authStore.user.nickname?.slice(0, 1) }}</span>
             我的
           </button>
         </template>
-        <button v-else class="login-btn" @click="showLogin = true">登录 / 注册</button>
+        <template v-else>
+          <button class="nav-btn cart-entry" @click="openCart">
+            购物车<sup v-if="cartCount">{{ cartCount }}</sup>
+          </button>
+          <button class="login-btn" @click="openLogin('USER')">登录 / 注册</button>
+        </template>
       </div>
     </header>
 
-    <section class="hero">
-      <h1>双十一返场 · 全场会员 9 折</h1>
-      <p>有疑问？点「问问小美」，查商品、查订单、退换货都能问</p>
+    <!-- ================= 首页 ================= -->
+    <div v-if="page === 'home'" class="home-wrap">
+    <!-- 顶部广告轮播：销量前 8 的爆款 -->
+    <section
+      class="banner"
+      @mouseenter="hoverBanner = true"
+      @mouseleave="hoverBanner = false"
+    >
+      <div v-if="!topSelling.length" class="banner-empty">爆款加载中…</div>
+      <template v-else>
+        <div
+          v-for="(p, i) in topSelling"
+          :key="p.id"
+          class="slide"
+          :class="{ on: i === bannerIdx }"
+          @click="detailProduct = p"
+        >
+          <img :src="p.coverUrl" :alt="p.name" />
+          <div class="shade"></div>
+          <div class="slide-info">
+            <span class="hot-badge">🔥 热销 TOP {{ i + 1 }}</span>
+            <h2>{{ p.name }}</h2>
+            <div class="slide-meta">
+              <span class="sp">¥{{ p.price }}</span>
+              <span>已售 {{ p.soldCount || 0 }} 件</span>
+              <span v-if="p.avgScore > 0">★ {{ p.avgScore }} · 好评率 {{ p.goodRate }}%</span>
+            </div>
+            <button class="slide-btn">立即查看</button>
+          </div>
+        </div>
+
+        <button class="arrow prev" @click.stop="prevBanner">‹</button>
+        <button class="arrow next" @click.stop="nextBanner">›</button>
+
+        <div class="dots">
+          <span
+            v-for="(p, i) in topSelling"
+            :key="i"
+            :class="{ on: i === bannerIdx }"
+            @click.stop="gotoBanner(i)"
+          ></span>
+        </div>
+      </template>
     </section>
+
+    <!-- 快捷分类：点「全部」进入全商品页 -->
+    <div class="home-cats">
+      <button class="cat-pill active" @click="goList('')">全部</button>
+      <button
+        v-for="c in categories.filter((x) => x.name !== '全部')"
+        :key="c.name"
+        class="cat-pill"
+        @click="goList(c.name)"
+      >
+        {{ c.name }}
+      </button>
+    </div>
+
+    <!-- 限时秒杀 -->
+    <section v-if="seckillActivities.length" class="rank-sec seckill-sec">
+      <div class="sec-head">
+        <h2>⚡ 限时秒杀</h2>
+        <span>Redis 原子扣库存 · 一人一单 · 订单异步生成</span>
+      </div>
+      <div class="seckill-scroll">
+        <div v-for="a in seckillActivities" :key="a.id" class="seckill-card">
+          <div class="sk-img">
+            <img :src="a.coverUrl" :alt="a.productName" loading="lazy" />
+            <span class="sk-state" :class="seckillState(a).toLowerCase()">{{ seckillStateLabel(a) }}</span>
+          </div>
+          <div class="sk-body">
+            <div class="sk-title">{{ a.title }}</div>
+            <div class="sk-price">
+              <b>¥{{ a.seckillPrice }}</b><s>¥{{ a.originalPrice }}</s>
+            </div>
+            <div class="sk-progress"><i :style="{ width: seckillSoldPct(a) + '%' }"></i></div>
+            <div class="sk-meta">
+              <span>已抢 {{ a.sold }}/{{ a.totalStock }}</span>
+              <span>{{ countdownText(a) }}</span>
+            </div>
+            <button class="sk-btn" :disabled="!canGrab(a)" @click="grabSeckill(a)">
+              {{ seckillButtonText(a) }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 热销榜 -->
+    <section v-if="hotRank.length" class="rank-sec">
+      <div class="sec-head">
+        <h2>🔥 热销榜</h2>
+        <span>按累计销量排序</span>
+      </div>
+      <div class="rank-scroll">
+        <div
+          v-for="(p, i) in hotRank"
+          :key="p.id"
+          class="rank-card"
+          @click="detailProduct = p"
+        >
+          <span class="rk" :class="'rk' + (i + 1)">{{ i + 1 }}</span>
+          <img :src="p.coverUrl" :alt="p.name" />
+          <div class="rc-name">{{ p.name }}</div>
+          <div class="rc-meta">
+            <span class="rc-price">¥{{ p.price }}</span>
+            <span>已售 {{ p.soldCount || 0 }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 好评榜 -->
+    <section v-if="goodRank.length" class="rank-sec">
+      <div class="sec-head">
+        <h2>⭐ 好评榜</h2>
+        <span>按好评率排序</span>
+      </div>
+      <div class="rank-scroll">
+        <div
+          v-for="(p, i) in goodRank"
+          :key="p.id"
+          class="rank-card"
+          @click="detailProduct = p"
+        >
+          <span class="rk" :class="'rk' + (i + 1)">{{ i + 1 }}</span>
+          <img :src="p.coverUrl" :alt="p.name" />
+          <div class="rc-name">{{ p.name }}</div>
+          <div class="rc-meta">
+            <span class="rc-price">¥{{ p.price }}</span>
+            <span>好评率 {{ p.goodRate }}%</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 新品榜 -->
+    <section v-if="newRank.length" class="rank-sec">
+      <div class="sec-head">
+        <h2>🆕 新品榜</h2>
+        <span>最近上架</span>
+      </div>
+      <div class="rank-scroll">
+        <div
+          v-for="(p, i) in newRank"
+          :key="p.id"
+          class="rank-card"
+          @click="detailProduct = p"
+        >
+          <span class="rk" :class="'rk' + (i + 1)">{{ i + 1 }}</span>
+          <img :src="p.coverUrl" :alt="p.name" />
+          <div class="rc-name">{{ p.name }}</div>
+          <div class="rc-meta">
+            <span class="rc-price">¥{{ p.price }}</span>
+            <span v-if="p.reviewCount > 0">★ {{ p.avgScore }}</span>
+            <span v-else>新品</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 猜你喜欢 -->
+    <section v-if="recommend.length" class="rank-sec">
+      <div class="sec-head">
+        <h2>✨ 猜你喜欢</h2>
+        <span>{{ authStore.token ? '根据你的浏览与收藏推荐' : '登录后为你个性化推荐' }}</span>
+      </div>
+      <div class="rank-scroll">
+        <div
+          v-for="p in recommend"
+          :key="p.id"
+          class="rank-card like"
+          @click="detailProduct = p"
+        >
+          <img :src="p.coverUrl" :alt="p.name" />
+          <div class="rc-name">{{ p.name }}</div>
+          <div v-if="p.recommendReason" class="rc-reason">{{ p.recommendReason }}</div>
+          <div class="rc-meta">
+            <span class="rc-price">¥{{ p.price }}</span>
+            <span v-if="p.reviewCount > 0">★ {{ p.avgScore }}</span>
+            <span v-else>新品</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+      <div class="home-more">
+        <button class="all-btn" @click="goList('')">查看全部商品 →</button>
+      </div>
+    </div><!-- /home-wrap -->
+
+    <!-- ================= 全部商品页（无广告无榜单） ================= -->
+    <template v-else>
+      <section class="list-head">
+        <button class="back-btn" @click="backHome">← 返回首页</button>
+        <h1>{{ activeCategory || '全部' }}商品</h1>
+        <span class="list-sub">{{ products.length }} 件</span>
+      </section>
 
     <!-- 分类 + 搜索 + 排序 -->
     <section class="toolbar">
@@ -171,24 +742,40 @@ function ask(p) {
           v-for="c in categories"
           :key="c.name"
           :class="{ active: (c.name === '全部' && !activeCategory) || c.name === activeCategory }"
-          @click="pickCategory(c.name)"
+          @click="goList(c.name === '全部' ? '' : c.name)"
         >
-          {{ c.name }}<small>{{ c.count }}</small>
+          {{ c.name }}
         </button>
       </div>
       <div class="search">
-        <input
-          v-model="keyword"
-          placeholder="搜索商品，如 降噪耳机、保温杯"
-          @keyup.enter="loadProducts"
-        />
-        <button class="go" @click="loadProducts">搜索</button>
+        <div class="search-wrap">
+          <input
+            v-model="keyword"
+            placeholder="试试描述需求：能降噪的耳机、送女朋友的礼物"
+            @focus="showHistory = true"
+            @blur="showHistory = false"
+            @keyup.enter="doSearch"
+          />
+          <div v-if="showHistory && searchHistory.length" class="history" @mousedown.prevent>
+            <div class="h-head">
+              <span>最近搜索</span>
+              <button @click="clearSearchHistory">清空</button>
+            </div>
+            <div class="h-chips">
+              <button v-for="k in searchHistory" :key="k" @click="pickSearch(k)">{{ k }}</button>
+            </div>
+          </div>
+        </div>
+        <button class="go" @click="doSearch">搜索</button>
         <select v-model="sort" @change="loadProducts">
           <option value="default">综合</option>
           <option value="price_asc">价格 ↑</option>
           <option value="price_desc">价格 ↓</option>
           <option value="newest">最新</option>
         </select>
+      </div>
+      <div class="ai-search-hint">
+        ✨ <b>AI 语义搜索</b>：可以直接描述需求，如「适合通勤的降噪耳机」「送女朋友的礼物」
       </div>
     </section>
 
@@ -198,6 +785,10 @@ function ask(p) {
         没有找到相关商品，换个关键词试试
       </div>
       <div v-for="p in products" :key="p.id" class="card" @click="detailProduct = p">
+        <span v-if="topBadge(p.id)" class="card-badge" :class="topBadge(p.id).cls">
+          {{ topBadge(p.id).text }}
+        </span>
+        <span v-if="p.matchScore != null" class="card-match">AI 匹配 {{ p.matchScore }}%</span>
         <img :src="p.coverUrl" :alt="p.name" loading="lazy" />
         <div class="card-body">
           <div class="card-name">{{ p.name }}</div>
@@ -217,6 +808,41 @@ function ask(p) {
         </div>
       </div>
     </section>
+    </template>
+
+    <!-- 右侧悬浮导航 -->
+    <nav class="side-rail">
+      <button @click="backHome"><span class="ri">🏠</span><span class="rl">首页</span></button>
+      <button @click="showCatPanel = true"><span class="ri">🗂️</span><span class="rl">分类</span></button>
+      <button @click="showShopDir = true"><span class="ri">🏪</span><span class="rl">店铺</span></button>
+      <button @click="showNotice = true"><span class="ri">📢</span><span class="rl">公告</span></button>
+      <button @click="openCart"><span class="ri">🛒</span><span class="rl">购物车</span></button>
+      <button @click="openProfile"><span class="ri">👤</span><span class="rl">我的</span></button>
+    </nav>
+
+    <!-- 分类面板 -->
+    <div v-if="showCatPanel" class="cat-mask" @click.self="showCatPanel = false">
+      <div class="cat-dialog">
+        <div class="cat-head">
+          <h2>全部分类</h2>
+          <button class="x" @click="showCatPanel = false">✕</button>
+        </div>
+        <div class="cat-grid">
+          <button class="cat-cell" @click="goList(''); showCatPanel = false">
+            <span class="cc-ic">🛍️</span>全部商品
+          </button>
+          <button
+            v-for="c in categories.filter((x) => x.name !== '全部')"
+            :key="c.name"
+            class="cat-cell"
+            @click="goList(c.name); showCatPanel = false"
+          >
+            <span class="cc-ic">{{ { 数码:'📱', 家居:'🛋️', 厨房:'🍳', 鞋靴:'👟', 箱包:'🎒', 服饰:'👕', 食品:'🍪', 美妆:'💄' }[c.name] || '📦' }}</span>
+            {{ c.name }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <footer class="foot">
       <div>本项目为学习演示用途 · 数据均为虚构</div>
@@ -229,21 +855,32 @@ function ask(p) {
       </div>
     </footer>
 
+    <div v-if="seckillToast" class="seckill-toast">{{ seckillToast }}</div>
     <ChatWidget />
-    <BuyModal
-      v-if="buyTarget"
-      :product="buyTarget"
-      @close="buyTarget = null"
-      @buy="onDirectBuy"
-      @added="loadCartCount"
+    <LoginModal
+      v-if="showLogin"
+      :initial-role="loginRole"
+      :hint="loginHint"
+      @close="showLogin = false; pendingAction = null"
+      @success="onLoginSuccess"
     />
-    <LoginModal v-if="showLogin" @close="showLogin = false" />
     <CartDrawer
       v-if="showCart"
       @close="showCart = false; loadCartCount()"
       @checkout="onCartCheckout"
     />
     <CouponCenter v-if="showCoupons" @close="showCoupons = false" />
+    <ShopDirectory
+      v-if="showShopDir"
+      @close="showShopDir = false"
+      @open-product="(p) => { showShopDir = false; detailProduct = p }"
+    />
+    <NoticeModal v-if="showNotice" @close="showNotice = false" />
+    <MessagesModal
+      v-if="showMessages"
+      @close="showMessages = false; loadUnread()"
+      @changed="loadUnread"
+    />
     <CheckoutModal
       v-if="checkout"
       :source="checkout.source"
@@ -252,18 +889,20 @@ function ask(p) {
       @close="checkout = null; loadCartCount(); loadProducts()"
       @done="loadCartCount(); loadProducts()"
     />
-    <OrdersModal v-if="showOrders" @close="showOrders = false" />
     <ProfileModal
       v-if="showProfile"
       @close="showProfile = false"
-      @open-orders="showProfile = false; showOrders = true"
+      @open-product="onProfileProduct"
     />
     <ProductDetailModal
       v-if="detailProduct"
+      :key="detailProduct.id"
       :product="detailProduct"
       @close="detailProduct = null"
       @buy="onDetailBuy"
       @added="loadCartCount"
+      @open-product="(p) => (detailProduct = p)"
+      @need-login="requireLogin(null, '登录后即可收藏和加入购物车')"
     />
   </div>
 
@@ -333,6 +972,7 @@ function ask(p) {
 .nav-btn:hover {
   color: #ff5a3c;
 }
+.bell { font-size: 15px; }
 .nav-btn sup {
   background: #ff5a3c;
   color: #fff;
@@ -353,21 +993,395 @@ function ask(p) {
   color: #ff5a3c;
 }
 
-.hero {
-  padding: 56px 40px;
-  text-align: center;
-  background: linear-gradient(135deg, #fff4ef, #ffe8df);
+/* ---------- 顶部广告轮播（约占首屏 2/5）---------- */
+.home-wrap { max-width: 1440px; margin: 0 auto; padding: 0 40px; }
+.banner {
+  position: relative;
+  height: 42vh;
+  min-height: 320px;
+  max-height: 520px;
+  margin-top: 20px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #1a1a1a;
 }
-.hero h1 {
-  margin: 0 0 10px;
-  font-size: 28px;
-  color: #3a2b26;
+.banner-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
 }
-.hero p {
-  margin: 0;
-  color: #8a7b74;
+.slide {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+  cursor: pointer;
+}
+.slide.on { opacity: 1; z-index: 2; }
+.slide img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scale(1.02);
+  transition: transform 8s linear;
+}
+.slide.on img { transform: scale(1.08); }
+.shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(0,0,0,.72) 0%, rgba(0,0,0,.35) 45%, rgba(0,0,0,.05) 100%);
+}
+.slide-info {
+  position: absolute;
+  left: 56px;
+  bottom: 56px;
+  color: #fff;
+  max-width: 52%;
+}
+.hot-badge {
+  display: inline-block;
+  background: #ff5a3c;
+  color: #fff;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  margin-bottom: 14px;
+}
+.slide-info h2 {
+  margin: 0 0 12px;
+  font-size: 34px;
+  line-height: 1.25;
+  text-shadow: 0 2px 12px rgba(0,0,0,.35);
+}
+.slide-meta {
+  display: flex;
+  gap: 18px;
+  align-items: baseline;
   font-size: 14px;
+  color: rgba(255,255,255,.85);
+  margin-bottom: 20px;
 }
+.slide-meta .sp { font-size: 26px; font-weight: 700; color: #ffb39c; }
+.slide-btn {
+  background: #ff5a3c;
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 11px 28px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(0,0,0,.35);
+  color: #fff;
+  font-size: 22px;
+  cursor: pointer;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity .2s;
+}
+.banner:hover .arrow { opacity: 1; }
+.arrow.prev { left: 16px; }
+.arrow.next { right: 16px; }
+.dots {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  z-index: 5;
+}
+.dots span {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255,255,255,.45);
+  cursor: pointer;
+  transition: all .25s;
+}
+.dots span.on { width: 26px; background: #ff5a3c; }
+
+/* ---------- 榜单 ---------- */
+.rank-sec { margin: 28px 0 0; padding: 0; }
+
+/* 首页快捷分类 */
+.home-cats { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+.cat-pill {
+  border: 1px solid #e6e8ec;
+  background: #fff;
+  color: #555;
+  border-radius: 999px;
+  padding: 9px 22px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.cat-pill:hover { border-color: #ffb39c; color: #ff5a3c; }
+.cat-pill.active { background: #ff5a3c; border-color: #ff5a3c; color: #fff; }
+
+.home-more { display: flex; justify-content: center; margin: 34px 0 10px; }
+.all-btn {
+  border: 1px solid #ff5a3c;
+  background: #fff;
+  color: #ff5a3c;
+  border-radius: 999px;
+  padding: 12px 36px;
+  font-size: 15px;
+  cursor: pointer;
+  transition: all .15s;
+}
+.all-btn:hover { background: #ff5a3c; color: #fff; }
+
+/* 全部商品页头部 */
+.list-head {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 26px 40px 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.back-btn {
+  border: 1px solid #e3e6eb;
+  background: #fff;
+  color: #666;
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.back-btn:hover { border-color: #ffb39c; color: #ff5a3c; }
+.list-head h1 { margin: 0; font-size: 22px; }
+.list-sub { font-size: 12px; color: #a8adb6; }
+
+/* 卡片榜单角标 */
+.card { position: relative; }
+.card-badge {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 6px;
+  padding: 3px 8px;
+  backdrop-filter: blur(2px);
+}
+.card-badge.hot { background: rgba(255, 90, 60, .92); }
+.card-badge.good { background: rgba(255, 159, 28, .92); }
+.card-badge.new { background: rgba(76, 110, 245, .9); }
+/* 语义搜索匹配度角标 */
+.card-match {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: linear-gradient(135deg, #6a5cff, #4c6ef5);
+  box-shadow: 0 2px 8px rgba(76, 110, 245, .35);
+}
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.sec-head h2 { margin: 0; font-size: 20px; color: #2b2b2b; }
+.sec-head span { font-size: 12px; color: #a8adb6; }
+.rank-scroll {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+.rank-card {
+  position: relative;
+  flex: 0 0 190px;
+  background: #fff;
+  border: 1px solid #eef0f3;
+  border-radius: 14px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform .15s, box-shadow .15s;
+}
+.rank-card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.08); }
+.rank-card img { width: 100%; height: 140px; object-fit: cover; display: block; }
+.rk {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(0,0,0,.55);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+}
+.rk1 { background: #ff5a3c; }
+.rk2 { background: #ff8a5c; }
+.rk3 { background: #ffb39c; color: #7a2b18; }
+.rc-name {
+  padding: 10px 12px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rc-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 12px 12px;
+  font-size: 11px;
+  color: #a0a5ae;
+}
+.rc-reason {
+  padding: 0 12px 6px;
+  font-size: 11px;
+  color: #6a7fd6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- 限时秒杀 ---------- */
+.seckill-scroll {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 8px;
+}
+.seckill-card {
+  flex: 0 0 320px;
+  display: flex;
+  background: #fff;
+  border: 1px solid #ffe0d5;
+  border-radius: 14px;
+  overflow: hidden;
+}
+.sk-img {
+  position: relative;
+  width: 120px;
+  flex-shrink: 0;
+  background: #f7f8fa;
+}
+.sk-img img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.sk-state {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #fff;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #8a8f99;
+}
+.sk-state.active { background: #ff5a3c; }
+.sk-state.upcoming { background: #4c6ef5; }
+.sk-state.sold_out { background: #6b7280; }
+.sk-state.ended { background: #b0b5bd; }
+.sk-body {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.sk-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #2b2b2b;
+  line-height: 1.4;
+  height: 36px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.sk-price b {
+  color: #ff5a3c;
+  font-size: 20px;
+}
+.sk-price s {
+  color: #a8adb6;
+  font-size: 11px;
+  margin-left: 6px;
+}
+.sk-progress {
+  height: 6px;
+  background: #ffe9e2;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.sk-progress i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #ff8a6a, #ff5a3c);
+  border-radius: 999px;
+}
+.sk-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #8a8f99;
+}
+.sk-btn {
+  margin-top: auto;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 0;
+  background: #ff5a3c;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sk-btn:disabled {
+  background: #d8dbe1;
+  cursor: not-allowed;
+}
+.seckill-toast {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3000;
+  max-width: 80vw;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(32, 36, 44, .92);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
+}
+.rc-price { color: #ff5a3c; font-size: 14px; font-weight: 700; }
 
 .toolbar {
   max-width: 1200px;
@@ -410,6 +1424,67 @@ function ask(p) {
 .search {
   display: flex;
   gap: 8px;
+}
+.ai-search-hint {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #8b93a1;
+}
+.ai-search-hint b {
+  color: #4c6ef5;
+  font-weight: 600;
+}
+.search-wrap {
+  position: relative;
+  flex: 1;
+  max-width: 420px;
+}
+.search-wrap > input {
+  width: 100%;
+}
+.history {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background: #fff;
+  border: 1px solid #eef0f3;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  padding: 10px 12px;
+  z-index: 50;
+}
+.h-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #a8adb6;
+  margin-bottom: 8px;
+}
+.h-head button {
+  background: none;
+  border: none;
+  color: #a8adb6;
+  font-size: 11px;
+  cursor: pointer;
+}
+.h-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.h-chips button {
+  border: 1px solid #eceef2;
+  background: #fafbfc;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: #555;
+  cursor: pointer;
+}
+.h-chips button:hover {
+  border-color: #ffb39c;
+  color: #ff5a3c;
 }
 .search input {
   flex: 1;
@@ -556,6 +1631,97 @@ function ask(p) {
 .btn-ask:hover {
   background: #fff6f2;
 }
+
+/* 右侧悬浮导航 */
+.side-rail {
+  position: fixed;
+  right: 22px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: #fff;
+  border: 1px solid #eef0f3;
+  border-radius: 16px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 900;
+}
+.side-rail button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: none;
+  border: none;
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  color: #666;
+  transition: all 0.15s;
+}
+.side-rail button:hover {
+  background: #fff6f2;
+  color: #ff5a3c;
+}
+.ri { font-size: 18px; }
+.rl { font-size: 11px; }
+
+/* 分类面板 */
+.cat-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2100;
+}
+.cat-dialog {
+  width: 640px;
+  max-width: calc(100vw - 40px);
+  background: #fff;
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.3);
+}
+.cat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 24px;
+  border-bottom: 1px solid #f0f0f3;
+}
+.cat-head h2 { margin: 0; font-size: 19px; }
+.cat-head .x { background: none; border: none; font-size: 16px; color: #b0b5bd; cursor: pointer; }
+.cat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  padding: 24px;
+}
+.cat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 0;
+  border: 1px solid #eef0f3;
+  border-radius: 14px;
+  background: #fff;
+  font-size: 14px;
+  color: #444;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.cat-cell:hover {
+  border-color: #ffb39c;
+  background: #fff8f5;
+  color: #ff5a3c;
+  transform: translateY(-2px);
+}
+.cc-ic { font-size: 24px; }
 
 .foot {
   text-align: center;
