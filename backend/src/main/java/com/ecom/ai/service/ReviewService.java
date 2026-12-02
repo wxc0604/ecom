@@ -37,6 +37,7 @@ public class ReviewService {
     private final ProductMapper productMapper;
     private final UserMapper userMapper;
     private final ShopMapper shopMapper;
+    private final ReviewAnalysisService reviewAnalysisService;
 
     public record CreateRequest(String orderNo, Long productId, Integer score,
                                 String content, List<String> images) {
@@ -98,6 +99,9 @@ public class ReviewService {
         review.setCreatedAt(LocalDateTime.now());
         reviewMapper.insert(review);
 
+        // 异步做情感分析/差评预警，不阻塞用户提交
+        reviewAnalysisService.analyzeAsync(review.getId());
+
         log.info("用户 {} 评价商品 {} 分数 {}", userId, req.productId(), req.score());
         return review;
     }
@@ -109,7 +113,7 @@ public class ReviewService {
                         .orderByDesc(Review::getId)
                         .last("limit 50"))
                 .stream()
-                .map(this::toView)
+                .map(r -> toView(r, null))
                 .toList();
     }
 
@@ -156,13 +160,25 @@ public class ReviewService {
         if (productIds.isEmpty()) {
             return List.of();
         }
-        return reviewMapper.selectList(new LambdaQueryWrapper<Review>()
-                        .in(Review::getProductId, productIds)
-                        .orderByDesc(Review::getId)
-                        .last("limit 100"))
-                .stream()
-                .map(this::toView)
+        List<Review> list = reviewMapper.selectList(new LambdaQueryWrapper<Review>()
+                .in(Review::getProductId, productIds)
+                .orderByDesc(Review::getId)
+                .last("limit 100"));
+        Map<Long, com.ecom.ai.entity.ReviewAnalysis> analyses = reviewAnalysisService.mapByReviewIds(
+                list.stream().map(Review::getId).toList());
+        return list.stream()
+                .map(r -> toView(r, analyses.get(r.getId())))
                 .toList();
+    }
+
+    /** 商户端批量分析自己店铺的未处理评价 */
+    public Map<String, Object> analyzePendingForMerchant(Long userId, int limit) {
+        Shop shop = shopMapper.selectOne(
+                new LambdaQueryWrapper<Shop>().eq(Shop::getOwnerUserId, userId));
+        if (shop == null) {
+            throw new IllegalStateException("你还没有店铺");
+        }
+        return reviewAnalysisService.analyzePendingForShop(shop.getId(), limit);
     }
 
     /** 商家回复评价 */
@@ -187,7 +203,7 @@ public class ReviewService {
         reviewMapper.updateById(review);
     }
 
-    private Map<String, Object> toView(Review r) {
+    private Map<String, Object> toView(Review r, com.ecom.ai.entity.ReviewAnalysis analysis) {
         Product p = productMapper.selectById(r.getProductId());
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
@@ -202,6 +218,14 @@ public class ReviewService {
                 ? List.of() : List.of(r.getImages().split(",")));
         m.put("merchantReply", r.getMerchantReply());
         m.put("createdAt", r.getCreatedAt());
+        if (analysis != null) {
+            m.put("sentiment", analysis.getSentiment());
+            m.put("riskLevel", analysis.getRiskLevel());
+            m.put("riskTags", analysis.getTags() == null
+                    ? List.of() : List.of(analysis.getTags().split(",")));
+            m.put("riskSummary", analysis.getSummary());
+            m.put("suggestedReply", analysis.getSuggestedReply());
+        }
         return m;
     }
 }
