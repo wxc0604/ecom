@@ -177,8 +177,8 @@ public class ShopTools {
         // 顺手缓存成结构化卡片，SSE 层会推给前端渲染
         productContext.remember(sessionId, products.stream()
                 .map(p -> new ProductContextService.ProductCard(
-                        p.getId(), p.getName(), p.getPrice(), p.getCoverUrl(),
-                        p.getSellingPoints(), totalStock(p.getId())))
+                        p.getId(), p.getShopId(), p.getName(), p.getCategory(), p.getPrice(),
+                        p.getCoverUrl(), p.getSellingPoints(), totalStock(p.getId())))
                 .toList());
 
         // 商品表里只有简介，详细参数在知识库文档里（35dB、重量、回弹率这些）。

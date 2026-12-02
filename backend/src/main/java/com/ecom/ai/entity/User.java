@@ -30,6 +30,8 @@ public class User {
     private String role;
 
     private Integer points;
+    /** 账户余额 */
+    private java.math.BigDecimal balance;
     private Integer status;
     private LocalDateTime createdAt;
 }

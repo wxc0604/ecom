@@ -8,9 +8,18 @@ import { reactive } from 'vue'
 export const chatStore = reactive({
   open: false,
   pending: '',
+  /** 聊天里点商品卡片时，交给 App 打开详情弹窗 */
+  openProduct: null,
 })
 
 /** 登录态 */
+/** 榜单数据（首页聚合后，详情页也用来自动打标） */
+export const rankStore = reactive({
+  hot: [],
+  good: [],
+  newest: [],
+})
+
 export const authStore = reactive({
   token: localStorage.getItem('ecom_token') || '',
   user: safeParse(localStorage.getItem('ecom_user')),

@@ -51,6 +51,36 @@ async function act(order, action) {
   }
 }
 
+const details = ref({}) // orderNo -> bool
+
+function toggleDetail(o) {
+  details.value[o.orderNo] = !details.value[o.orderNo]
+}
+
+async function cancelOrder(o) {
+  if (!confirm(`确定取消订单 ${o.orderNo} 吗？库存与优惠券会退回。`)) return
+  try {
+    const res = await apiFetch(`/api/orders/${o.orderNo}/cancel-pending`, { method: 'POST' })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.error || '取消失败')
+    await load()
+    error.value = ''
+  } catch (e) {
+    error.value = e.message
+  }
+}
+
+function payText(ch) {
+  return { WECHAT: '微信支付', ALIPAY: '支付宝', BALANCE: '余额支付' }[ch] || '未选择'
+}
+
+function invoiceText(o) {
+  if (!o.invoiceType || o.invoiceType === 'NONE') return '不开发票'
+  return o.invoiceType === 'COMPANY'
+    ? `企业 · ${o.invoiceTitle || ''}（${o.invoiceTaxNo || '无税号'}）`
+    : `个人 · ${o.invoiceTitle || ''}`
+}
+
 async function toggleLogistics(order) {
   if (traces.value[order.orderNo]) {
     delete traces.value[order.orderNo]
@@ -127,9 +157,31 @@ function actionName(status) {
               <button v-if="o.status === 'DELIVERED'" class="ghost-act" @click="reviewOrder = o">
                 评价
               </button>
+              <button v-if="o.status === 'PENDING'" class="ghost-act" @click="cancelOrder(o)">
+                取消订单
+              </button>
+              <button class="ghost-act" @click="toggleDetail(o)">详情</button>
               <button v-if="actionLabel(o.status)" class="act" @click="act(o, actionName(o.status))">
                 {{ actionLabel(o.status) }}
               </button>
+            </div>
+          </div>
+
+          <!-- 订单详情 -->
+          <div v-if="details[o.orderNo]" class="detail">
+            <div class="dl"><span>下单时间</span><b>{{ (o.createdAt || '').replace('T', ' ').slice(0, 16) }}</b></div>
+            <div class="dl"><span>收货信息</span><b>{{ o.receiver }} {{ o.receiverPhone }}</b></div>
+            <div class="dl"><span>收货地址</span><b>{{ o.address }}</b></div>
+            <div class="dl"><span>支付方式</span><b>{{ payText(o.payChannel) }}</b></div>
+            <div class="dl"><span>发票</span><b>{{ invoiceText(o) }}</b></div>
+            <div class="dl" v-if="o.discountAmount > 0">
+              <span>优惠</span><b class="minus">-¥{{ o.discountAmount }}</b>
+            </div>
+            <div class="dl" v-if="o.remark"><span>备注</span><b>{{ o.remark }}</b></div>
+            <div class="dl" v-if="o.payAt"><span>支付时间</span><b>{{ (o.payAt || '').replace('T', ' ').slice(0, 16) }}</b></div>
+            <div class="dl" v-if="o.finishAt"><span>完成时间</span><b>{{ (o.finishAt || '').replace('T', ' ').slice(0, 16) }}</b></div>
+            <div v-if="o.status === 'PENDING'" class="timeout-hint">
+              ⏳ 下单后 15 分钟内未支付将自动关闭，库存与优惠券自动退回
             </div>
           </div>
 
@@ -191,4 +243,10 @@ function actionName(status) {
 .trace .desc { flex:1; }
 .trace .time { color:#a8adb6; flex-shrink:0; }
 .trace-empty { font-size:12px; color:#a8adb6; }
+.detail { margin-top:10px; border-top:1px dashed #f0f0f3; padding-top:10px; display:flex; flex-direction:column; gap:6px; }
+.dl { display:flex; justify-content:space-between; gap:20px; font-size:12px; }
+.dl span { color:#8a8f99; flex-shrink:0; }
+.dl b { font-weight:500; color:#444; text-align:right; }
+.dl b.minus { color:#22b573; }
+.timeout-hint { margin-top:6px; font-size:12px; color:#ff9f1c; background:#fff8ea; border-radius:6px; padding:6px 10px; }
 </style>

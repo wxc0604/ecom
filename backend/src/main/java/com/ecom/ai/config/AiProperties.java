@@ -13,6 +13,7 @@ public class AiProperties {
 
     private Chat chat = new Chat();
     private Embedding embedding = new Embedding();
+    private Image image = new Image();
     private Rag rag = new Rag();
     private Cost cost = new Cost();
 
@@ -38,6 +39,15 @@ public class AiProperties {
         private double inputPerMillion = 2.0;
         /** 每百万 output token 的价格（元） */
         private double outputPerMillion = 8.0;
+    }
+
+    /** 出图模型（复用 embedding 的硅基流动 key） */
+    @Data
+    public static class Image {
+        private String baseUrl = "https://api.siliconflow.cn/v1";
+        private String model = "Qwen/Qwen-Image";
+        /** 留空则复用 embedding 的 key */
+        private String apiKey;
     }
 
     @Data

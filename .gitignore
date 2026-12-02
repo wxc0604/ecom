@@ -21,6 +21,9 @@ application-local.yml
 .env
 *.local.yml
 
+# 本地上传（AI 生成的商品图）
+uploads/
+
 # 系统
 .DS_Store
 Thumbs.db

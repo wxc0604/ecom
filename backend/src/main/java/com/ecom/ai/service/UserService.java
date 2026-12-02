@@ -129,6 +129,21 @@ public class UserService {
 
     // ============ 用户信息 ============
 
+    /** 修改昵称 */
+    @Transactional
+    public User updateNickname(Long userId, String nickname) {
+        if (nickname == null || nickname.isBlank()) {
+            throw new IllegalArgumentException("昵称不能为空");
+        }
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            throw new IllegalArgumentException("用户不存在");
+        }
+        user.setNickname(nickname.trim());
+        userMapper.updateById(user);
+        return user;
+    }
+
     public User profile(Long userId) {
         User user = userMapper.selectById(userId);
         if (user == null) {

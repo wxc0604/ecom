@@ -74,6 +74,19 @@ public class UserController {
         return userService.profile(UserContext.require());
     }
 
+    public record UpdateProfileRequest(String nickname) {
+    }
+
+    @RequireLogin
+    @PutMapping("/profile")
+    public ResponseEntity<?> updateProfile(@RequestBody UpdateProfileRequest req) {
+        try {
+            return ResponseEntity.ok(userService.updateNickname(UserContext.require(), req.nickname()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
     @RequireLogin
     @GetMapping("/addresses")
     public List<UserAddress> addresses() {

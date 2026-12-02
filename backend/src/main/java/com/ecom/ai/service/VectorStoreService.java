@@ -1,10 +1,13 @@
 package com.ecom.ai.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.ecom.ai.entity.KbChunk;
 import com.ecom.ai.entity.KbDocument;
 import com.ecom.ai.mapper.KbChunkMapper;
 import com.ecom.ai.mapper.KbDocumentMapper;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -84,7 +87,15 @@ public class VectorStoreService {
      * 语义检索：问题 → 向量 → 和所有块算余弦 → 取 Top-K。
      */
     public List<ChunkHit> search(String question, int topK) {
-        float[] queryVector = embeddingService.embed(question);
+        float[] queryVector;
+        try {
+            queryVector = embeddingService.embed(question);
+        } catch (Exception e) {
+            // embedding 服务不可用（欠费/网络/限流）时降级为关键词检索，
+            // 宁可答案粗糙一点，也不要整个客服直接 500。
+            log.warn("向量检索不可用，降级为关键词检索: {}", e.getMessage());
+            return keywordSearch(question, topK);
+        }
 
         List<KbChunk> allChunks = chunkMapper.selectList(new QueryWrapper<>());
         if (allChunks.isEmpty()) {
@@ -119,6 +130,43 @@ public class VectorStoreService {
                 .sorted(Comparator.comparingDouble(ChunkHit::score).reversed())
                 .limit(topK)
                 .toList();
+    }
+
+    // ============ 降级检索 ============
+
+    /**
+     * 关键词降级：在 kb_document 里按 2 字片段匹配。
+     * 分数统一给 0.6，表示"关键词命中、可信度中等"，刚好能过 0.55 的兜底阈值。
+     */
+    private List<ChunkHit> keywordSearch(String question, int topK) {
+        Set<String> terms = new LinkedHashSet<>();
+        String q = question == null ? "" : question.trim();
+        if (q.length() >= 2) {
+            for (int i = 0; i < q.length() - 1; i++) {
+                terms.add(q.substring(i, i + 2));
+            }
+        } else if (!q.isEmpty()) {
+            terms.add(q);
+        }
+
+        List<ChunkHit> hits = new ArrayList<>();
+        for (String term : terms) {
+            List<KbDocument> docs = documentMapper.selectList(new LambdaQueryWrapper<KbDocument>()
+                    .like(KbDocument::getTitle, term)
+                    .or()
+                    .like(KbDocument::getContent, term)
+                    .last("limit 3"));
+            for (KbDocument d : docs) {
+                boolean exists = hits.stream().anyMatch(h -> h.docId().equals(d.getId()));
+                if (!exists) {
+                    hits.add(new ChunkHit(d.getId(), d.getTitle(), d.getType(), 0, d.getContent(), 0.6));
+                }
+            }
+            if (hits.size() >= topK) {
+                break;
+            }
+        }
+        return hits;
     }
 
     // ============ 向量序列化 ============

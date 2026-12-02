@@ -32,10 +32,19 @@ public class Order {
     private String status;
     /** 优惠券抵扣金额 */
     private BigDecimal discountAmount;
+    /** 使用的积分数 */
+    private Integer pointsUsed;
+    /** 积分抵扣金额 */
+    private BigDecimal pointsDiscount;
     /** WECHAT / ALIPAY / BALANCE */
     private String payChannel;
     /** 买家留言 */
     private String remark;
+
+    /** 发票：NONE / PERSONAL / COMPANY */
+    private String invoiceType;
+    private String invoiceTitle;
+    private String invoiceTaxNo;
     private BigDecimal totalAmount;
     private LocalDateTime createdAt;
     private LocalDateTime payAt;

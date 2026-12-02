@@ -20,7 +20,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ProductContextService {
 
     /** 前端渲染卡片需要的最小字段集 */
-    public record ProductCard(Long id, String name, BigDecimal price,
+    public record ProductCard(Long id, Long shopId, String name, String category, BigDecimal price,
                               String coverUrl, String sellingPoints, int stock) {
     }
 

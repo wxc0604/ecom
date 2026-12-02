@@ -1,14 +1,12 @@
 <script setup>
 import { ref, nextTick, watch } from 'vue'
 import { chatStore, authStore, apiFetch } from '../store'
-import BuyModal from './BuyModal.vue'
 
 const open = ref(false)
 const input = ref('')
 const sending = ref(false)
 const messages = ref([])
 const bodyEl = ref(null)
-const buyTarget = ref(null)
 const sessionId = ref(localStorage.getItem('ecom_chat_session') || '')
 
 let es = null
@@ -172,6 +170,19 @@ async function cancelOrder(reply) {
   d.state = 'cancelled'
 }
 
+/** 聊天卡片 → 交给 App 打开商品详情 */
+function openProduct(p) {
+  chatStore.openProduct = {
+    id: p.id,
+    shopId: p.shopId,
+    name: p.name,
+    category: p.category,
+    price: p.price,
+    coverUrl: p.coverUrl,
+    sellingPoints: p.sellingPoints,
+  }
+}
+
 function onEnter(e) {
   // Shift+Enter 换行，Enter 发送
   if (e.key === 'Enter' && !e.shiftKey) {
@@ -285,7 +296,7 @@ function reset() {
                 <button
                   class="prod-buy"
                   :disabled="p.stock <= 0"
-                  @click="buyTarget = { id: p.id, name: p.name, price: p.price }"
+                  @click="openProduct(p)"
                 >
                   购买
                 </button>
@@ -343,7 +354,6 @@ function reset() {
     </div>
   </transition>
 
-  <BuyModal v-if="buyTarget" :product="buyTarget" @close="buyTarget = null" />
 </template>
 
 <style scoped>

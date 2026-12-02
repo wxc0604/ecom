@@ -1,0 +1,17 @@
+USE ecom_ai;
+
+ALTER TABLE user ADD COLUMN balance DECIMAL(10,2) DEFAULT 0.00 COMMENT '账户余额' AFTER points;
+
+UPDATE user SET balance = 520.00 WHERE id = 1001;
+UPDATE user SET balance = 88.00 WHERE id = 1002;
+
+CREATE TABLE IF NOT EXISTS wallet_record (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  type VARCHAR(20) NOT NULL COMMENT 'RECHARGE/PAY/REFUND',
+  amount DECIMAL(10,2) NOT NULL,
+  balance_after DECIMAL(10,2) NOT NULL,
+  remark VARCHAR(200),
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_user (user_id)
+) ENGINE=InnoDB COMMENT='钱包流水';

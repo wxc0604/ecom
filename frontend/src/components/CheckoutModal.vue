@@ -20,6 +20,9 @@ const newAddr = ref({ receiver: '', phone: '', province: '', city: '', district:
 
 const payChannel = ref('WECHAT')
 const remark = ref('')
+const invoiceType = ref('NONE')
+const invoiceTitle = ref('')
+const invoiceTaxNo = ref('')
 const submitting = ref(false)
 const error = ref('')
 const success = ref(null)
@@ -33,6 +36,17 @@ const channels = [
 const coupons = ref([])
 const userCouponId = ref(null)
 const showCoupons = ref(false)
+const points = ref(0)
+const usePoints = ref(false)
+const balance = ref(0)
+
+/** 积分抵扣：100 积分 = 1 元，最多抵 20% */
+const maxPointsDiscount = computed(() => {
+  const afterCoupon = Math.max(0, goodsTotal.value - discount.value)
+  return Math.min(Math.floor(points.value / 100), Math.floor(afterCoupon * 0.2))
+})
+const pointsDiscount = computed(() => (usePoints.value ? maxPointsDiscount.value : 0))
+const pointsUsed = computed(() => (usePoints.value ? maxPointsDiscount.value * 100 : 0))
 
 const currentAddress = computed(() => addresses.value.find((a) => a.id === addressId.value) || null)
 const goodsTotal = computed(() =>
@@ -53,7 +67,7 @@ const discount = computed(() => {
   return 0
 })
 const payable = computed(() =>
-  Math.max(0, goodsTotal.value + freight - discount.value).toFixed(2)
+  Math.max(0, goodsTotal.value + freight - discount.value - pointsDiscount.value).toFixed(2)
 )
 
 function couponFace(c) {
@@ -77,7 +91,25 @@ onMounted(async () => {
   } catch {
     coupons.value = []
   }
+
+  try {
+    const res = await apiFetch('/api/user/profile')
+    if (res.ok) points.value = (await res.json()).points || 0
+  } catch {
+    points.value = 0
+  }
+
+  try {
+    const res = await apiFetch('/api/wallet')
+    if (res.ok) balance.value = Number((await res.json()).balance || 0)
+  } catch {
+    balance.value = 0
+  }
 })
+
+const balanceShort = computed(
+  () => payChannel.value === 'BALANCE' && balance.value < Number(payable.value)
+)
 
 async function saveAddress() {
   const a = newAddr.value
@@ -119,6 +151,10 @@ async function submit() {
           payChannel: payChannel.value,
           remark: remark.value,
           userCouponId: userCouponId.value,
+          invoiceType: invoiceType.value,
+          invoiceTitle: invoiceTitle.value,
+          invoiceTaxNo: invoiceTaxNo.value,
+          usePoints: pointsUsed.value,
         }),
       })
       const body = await res.json()
@@ -142,6 +178,12 @@ async function submit() {
       })
       if (remark.value) q.set('remark', remark.value)
       if (userCouponId.value) q.set('userCouponId', userCouponId.value)
+      if (invoiceType.value !== 'NONE') {
+        q.set('invoiceType', invoiceType.value)
+        if (invoiceTitle.value) q.set('invoiceTitle', invoiceTitle.value)
+        if (invoiceTaxNo.value) q.set('invoiceTaxNo', invoiceTaxNo.value)
+      }
+      if (pointsUsed.value) q.set('usePoints', pointsUsed.value)
       const res = await apiFetch(`/api/orders/direct?${q}`, { method: 'POST' })
       const body = await res.json()
       if (!res.ok) throw new Error(body.error || '下单失败')
@@ -298,6 +340,24 @@ async function submit() {
             </div>
           </div>
 
+          <!-- 发票 -->
+          <div class="block">
+            <div class="block-head"><span class="ico">🧾</span><span>发票</span></div>
+            <div class="invoice-tabs">
+              <button :class="{ on: invoiceType === 'NONE' }" @click="invoiceType = 'NONE'">不开发票</button>
+              <button :class="{ on: invoiceType === 'PERSONAL' }" @click="invoiceType = 'PERSONAL'">个人</button>
+              <button :class="{ on: invoiceType === 'COMPANY' }" @click="invoiceType = 'COMPANY'">企业</button>
+            </div>
+            <div v-if="invoiceType !== 'NONE'" class="invoice-form">
+              <input v-model.trim="invoiceTitle" :placeholder="invoiceType === 'COMPANY' ? '企业名称（发票抬头）' : '个人姓名'" />
+              <input
+                v-if="invoiceType === 'COMPANY'"
+                v-model.trim="invoiceTaxNo"
+                placeholder="税号（纳税人识别号）"
+              />
+            </div>
+          </div>
+
           <!-- 备注 -->
           <div class="block">
             <div class="block-head"><span class="ico">📝</span><span>订单备注</span></div>
@@ -309,7 +369,22 @@ async function submit() {
             <div class="amount-row"><span>商品合计</span><span>¥{{ goodsTotal.toFixed(2) }}</span></div>
             <div class="amount-row"><span>运费</span><span>¥{{ freight.toFixed(2) }}</span></div>
             <div class="amount-row"><span>优惠券</span><span class="minus">-¥{{ discount.toFixed(2) }}</span></div>
+            <div class="amount-row points-row">
+              <span>
+                <label class="points-toggle" v-if="maxPointsDiscount > 0">
+                  <input type="checkbox" v-model="usePoints" />
+                  使用积分（{{ points }} 分）
+                </label>
+                <template v-else>积分抵扣</template>
+              </span>
+              <span class="minus">-¥{{ pointsDiscount.toFixed(2) }}</span>
+            </div>
             <div class="amount-row total"><span>应付金额</span><b>¥{{ payable }}</b></div>
+          </div>
+
+          <div v-if="payChannel === 'BALANCE'" class="balance-hint" :class="{ bad: balanceShort }">
+            当前余额 ¥{{ balance.toFixed(2) }}
+            <span v-if="balanceShort">，余额不足，请先到「我的 → 我的钱包」充值</span>
           </div>
 
           <div v-if="error" class="err">{{ error }}</div>
@@ -317,7 +392,7 @@ async function submit() {
 
         <div class="foot">
           <div class="foot-total">应付 <b>¥{{ payable }}</b></div>
-          <button class="primary" :disabled="submitting || !addressId" @click="submit">
+          <button class="primary" :disabled="submitting || !addressId || balanceShort" @click="submit">
             {{ submitting ? '支付中…' : '提交订单并支付' }}
           </button>
         </div>
@@ -367,6 +442,11 @@ async function submit() {
 .channel.active { border-color: #ff5a3c; background: #fff6f2; color: #ff5a3c; }
 .ch-icon { font-size: 18px; }
 
+.invoice-tabs { display: flex; gap: 8px; }
+.invoice-tabs button { padding: 6px 14px; border: 1px solid #e3e6eb; background: #fff; border-radius: 999px; font-size: 12px; color: #555; cursor: pointer; }
+.invoice-tabs button.on { border-color: #ff5a3c; background: #fff6f2; color: #ff5a3c; }
+.invoice-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.invoice-form input { padding: 9px 12px; border: 1px solid #e3e6eb; border-radius: 8px; font-size: 13px; outline: none; }
 .coupon-picked { display: flex; align-items: center; gap: 10px; background: #fff8f5; border: 1px solid #ffe0d5; border-radius: 10px; padding: 10px 12px; font-size: 13px; }
 .cpl { flex: 1; }
 .cpv { color: #ff5a3c; font-weight: 600; }
@@ -380,6 +460,9 @@ async function submit() {
 .amount-block { background: #fafbfc; border-radius: 10px; padding: 14px; }
 .amount-row { display: flex; justify-content: space-between; font-size: 13px; color: #666; padding: 5px 0; }
 .amount-row .minus { color: #22b573; }
+.points-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px; color: #666; }
+.points-toggle input { accent-color: #ff5a3c; }
+.points-row { align-items: center; }
 .amount-row.total { border-top: 1px dashed #e3e6eb; margin-top: 6px; padding-top: 10px; font-size: 14px; color: #333; }
 .amount-row.total b { color: #ff5a3c; font-size: 20px; }
 
@@ -390,6 +473,8 @@ async function submit() {
 .primary:disabled { background: #ffc6b5; cursor: not-allowed; }
 .primary.wide { width: 100%; }
 
+.balance-hint { font-size: 12px; color: #22b573; background: #e9f8f0; border-radius: 8px; padding: 8px 12px; margin-top: 10px; }
+.balance-hint.bad { color: #d9483b; background: #fff1ef; }
 .err { color: #d9483b; font-size: 13px; }
 
 .success { padding: 36px 28px; text-align: center; }
