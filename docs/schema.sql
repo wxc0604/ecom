@@ -83,6 +83,51 @@ CREATE TABLE `kb_chunk` (
   KEY `idx_doc` (`doc_id`)
 ) ENGINE=InnoDB COMMENT='文档切块 + 向量';
 
+-- ---------- 商品语义搜索 ----------
+DROP TABLE IF EXISTS `product_embedding`;
+CREATE TABLE `product_embedding` (
+  `id`           BIGINT PRIMARY KEY AUTO_INCREMENT,
+  `product_id`   BIGINT NOT NULL,
+  `content_hash` CHAR(32) NOT NULL COMMENT '商品文本的 MD5，用来判断是否需要重新向量化',
+  `embedding`    MEDIUMTEXT NOT NULL COMMENT 'JSON 数组，1024 维（BAAI/bge-m3）',
+  `updated_at`   DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY `uk_product` (`product_id`)
+) ENGINE=InnoDB COMMENT='商品向量索引（语义搜索用）';
+
+-- ---------- 秒杀 ----------
+DROP TABLE IF EXISTS `seckill_activity`;
+CREATE TABLE `seckill_activity` (
+  `id`            BIGINT NOT NULL AUTO_INCREMENT,
+  `shop_id`       BIGINT NOT NULL,
+  `product_id`    BIGINT NOT NULL,
+  `sku_id`        BIGINT NOT NULL,
+  `title`         VARCHAR(120) NOT NULL,
+  `seckill_price` DECIMAL(10,2) NOT NULL,
+  `total_stock`   INT NOT NULL,
+  `start_at`      DATETIME NOT NULL,
+  `end_at`        DATETIME NOT NULL,
+  `status`        VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+  `created_at`    DATETIME DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_time` (`start_at`, `end_at`),
+  KEY `idx_product` (`product_id`)
+) ENGINE=InnoDB COMMENT='秒杀活动';
+
+DROP TABLE IF EXISTS `seckill_record`;
+CREATE TABLE `seckill_record` (
+  `id`          BIGINT NOT NULL AUTO_INCREMENT,
+  `activity_id` BIGINT NOT NULL,
+  `user_id`     BIGINT NOT NULL,
+  `order_no`    VARCHAR(40) DEFAULT NULL,
+  `status`      VARCHAR(20) NOT NULL COMMENT 'QUEUED / SUCCESS / FAILED / CANCELLED',
+  `fail_reason` VARCHAR(255) DEFAULT NULL,
+  `created_at`  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`  DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_activity_user` (`activity_id`, `user_id`),
+  KEY `idx_order_no` (`order_no`)
+) ENGINE=InnoDB COMMENT='秒杀抢购记录';
+
 -- ---------- 会话 ----------
 DROP TABLE IF EXISTS `chat_session`;
 CREATE TABLE `chat_session` (

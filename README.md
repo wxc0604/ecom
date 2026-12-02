@@ -22,8 +22,10 @@
 
 ### 用户端
 
-- 商品：33 个商品 / 63 个 SKU，9 个类目筛选、关键词搜索（中文 2 字拆分）、价格与上新排序
-- 商品详情：四段式介绍（亮点 / 参数 / 场景 / 售后）、规格与库存、**好评率与评价列表**
+- 商品：类目筛选、**AI 语义搜索**（支持「能降噪的耳机」这类自然语言，向量 + 关键词混合召回）、价格与上新排序
+- 商品详情：四段式介绍（亮点 / 参数 / 场景 / 售后）、规格与库存、**好评率与评价列表**、**看了又看**
+- 推荐：首页「猜你喜欢」按浏览/收藏/购买历史个性化（向量相似 + 类目偏好 + 热度），未登录展示热销
+- **限时秒杀**：倒计时、进度条、Redis Lua 原子扣库存、一人一单、异步生成订单
 - 购物：加入购物车（同规格累加）、立即购买、数量与库存校验
 - 收银台：收货地址选择/新增、**优惠券自动抵扣**、支付方式（微信/支付宝/余额）、订单备注、金额明细
 - 订单：状态筛选、支付、确认收货、**物流轨迹**、**评价（打分 + 文字 + 晒图）**
@@ -36,8 +38,9 @@
 - 商品管理：发布商品、上下架、规格库存修改、搜索
 - 订单管理：状态筛选、一键发货（写入物流轨迹）
 - 售后管理：退款申请审核（同意 / 驳回，状态联动）
-- 评价管理：查看评价、回复
+- 评价管理：查看评价、回复；**AI 情感分析**（风险等级、问题标签、摘要、建议回复），可批量分析未处理评价
 - 优惠券：创建满减券 / 折扣券
+- 秒杀活动：独立面板，选商品/SKU、设置秒杀价与活动库存、起止时间；创建后自动预热 Redis，并展示已抢/库存与活动状态
 - 店铺设置：修改店名与简介
 
 ### 平台端（深色后台）
@@ -45,6 +48,7 @@
 - 平台看板：用户数、商户数、商品数、订单数、GMV、待处理工单
 - 商户管理：查看所有店铺与店主，冻结 / 解冻
 - 商品监管：全平台商品搜索，强制下架 / 恢复
+- **差评预警**：AI 分析全站评价，按风险等级展示差评、问题标签、摘要与建议回复；高风险自动给商户发站内信
 - 工单处理：查看 AI 转人工的工单并关闭
 
 ### AI 客服
@@ -56,6 +60,8 @@
 - **结构化卡片**：商品卡片、订单确认卡片
 - **安全边界**：AI 不能伪造用户、不能查别人的订单、不能直接扣库存
 - **成本统计**：`/api/stats` 实时累计 token 与预估费用
+- **商品语义搜索**：商品文案 → 1024 维向量，查询时余弦召回 + 关键词加成；阈值可配（`ai.search.min-score`），embedding 不可用自动降级为关键词
+- **差评情感预警**：新评价异步分析情绪/风险/标签/摘要/建议回复；1-2 星强制 HIGH，高风险给店主发站内信
 
 ---
 
@@ -68,6 +74,7 @@
 | 对话模型 | DeepSeek `deepseek-chat`（OpenAI 兼容） |
 | Embedding | 硅基流动 `BAAI/bge-m3`（1024 维） |
 | 数据库 / ORM | MySQL 8.0 · MyBatis-Plus 3.5.18 |
+| 缓存 / 队列 | Redis 5+（StringRedisTemplate · Lua · List 队列） |
 | 认证 | JWT（jjwt 0.13）+ BCrypt |
 | 前端 | Vue 3.5 · Vite 7.3 |
 | 流式 | SSE（Server-Sent Events） |
@@ -100,18 +107,23 @@
 
 ### 环境
 
-JDK 17+ · MySQL 8.0 · Node.js 20+（仅前端构建需要）
+JDK 17+ · MySQL 8.0 · Redis 5+ · Node.js 20+（仅前端构建需要）
 
 ### 1. 初始化数据库
 
 ```bash
 mysql -u root -p < docs/schema.sql
+# 已有库升级（幂等）
+mysql -u root -p < docs/migration-product-embedding.sql
+mysql -u root -p < docs/migration-seckill.sql
+mysql -u root -p < docs/migration-review-analysis.sql
 mysql -u root -p < docs/seed-more-products.sql
 mysql -u root -p < docs/seed-merchant.sql
 mysql -u root -p < docs/seed-review.sql
 mysql -u root -p < docs/seed-coupon.sql
 mysql -u root -p < docs/seed-reviews-demo.sql
 mysql -u root -p < docs/seed-rich-desc.sql
+mysql -u root -p < docs/seed-seckill.sql   # 3 场演示秒杀（含 1 场即将开始）
 ```
 
 ### 2. 配置密钥
@@ -130,6 +142,13 @@ ai:
 ```
 
 ### 3. 运行
+
+**先启动 Redis**（秒杀依赖；Windows 便携版）：
+
+```bash
+start-redis.bat            # 默认 D:\redis\redis-5.0.14.1，可在脚本里改路径
+# 或：redis-server
+```
 
 **开发模式**
 
@@ -154,6 +173,9 @@ java -jar target/ecom-ai-0.0.1-SNAPSHOT.jar
 curl -X POST http://localhost:8080/api/rag/ingest
 ```
 
+商品向量索引会**在应用启动后自动增量构建**（新增/改文案的商品才重新向量化），无需手动操作。
+需要全量重建时，用管理员账号调用 `POST /api/admin/products/embeddings/rebuild`。
+
 ### 5. 打开
 
 - 商城：`http://localhost:8080`
@@ -169,11 +191,14 @@ curl -X POST http://localhost:8080/api/rag/ingest
 | AI 对话 | `GET /api/agent/stream`、`POST /api/agent/chat` |
 | 知识库 | `POST /api/rag/ingest`、`GET /api/rag/search`、`GET /api/rag/ask` |
 | 用户 | `/api/user/{send-code,register,login,profile,addresses}` |
-| 商品 | `GET /api/products?category=&keyword=&sort=`、`GET /api/products/categories` |
+| 商品 | `GET /api/products?category=&keyword=&sort=`、`GET /api/products/search?q=`（语义）、`GET /api/products/categories` |
+| 推荐 | `GET /api/recommendations/home?limit=`（猜你喜欢）、`GET /api/recommendations/similar/{productId}`（看了又看） |
+| 秒杀 | `GET /api/seckill/activities`、`POST /api/seckill/{id}/grab`、`GET /api/seckill/result/{id}`、`GET/POST /api/merchant/seckill` |
 | 购物车 | `GET/POST/PUT/DELETE /api/cart/**` |
 | 订单 | `POST /api/orders/create-from-cart`、`/direct`、`/{no}/pay|ship|receive|logistics` |
 | 优惠券 | `GET /api/coupons`、`POST /api/coupons/{id}/receive`、`GET /api/coupons/usable` |
 | 评价 | `GET /api/reviews/product/{id}`、`GET .../summary`、`POST /api/reviews` |
+| 差评预警 | `GET /api/admin/review-risks`、`POST /api/admin/reviews/analyze-pending`、`POST /api/merchant/reviews/analyze-pending` |
 | 商户 | `/api/merchant/{shop,products,orders,refunds,reviews,coupons,stats}` |
 | 平台 | `/api/admin/{stats,shops,products,tickets}` |
 
@@ -214,10 +239,21 @@ UPDATE sku SET stock = stock - ? WHERE id = ? AND stock >= ?
 - 商户：`shop.ownerUserId == 当前用户`，只能操作自己的商品/订单/券/评价
 - 平台：`role == ADMIN`，否则 403
 
+**6. 秒杀：Redis 挡在 MySQL 前面**
+```
+抢购 → Redis Lua（查库存 + 扣减 + 记一人一单，原子）
+     → 写 seckill_record(QUEUED) → Redis List 队列
+     → 定时消费者：扣 DB 库存 → 建订单 → 记录 SUCCESS
+     → 失败：回补 Redis 名额并允许重试
+```
+Redis 只负责挡住瞬时流量，订单和库存最终以 MySQL 为准；DB 层仍有 `stock >= 1` 条件更新兜底。
+超时/取消订单会把名额退回 Redis（`OrderService.restoreAndClose` 调用 `SeckillService.restoreForOrder`）。
+
 ## 数据表
 
 `user` `user_address` `shop` `product` `sku` `cart_item` `orders` `order_item` `order_logistics`
 `coupon_template` `user_coupon` `review` `refund` `ticket` `kb_document` `kb_chunk`
+`product_embedding`（商品向量索引） `seckill_activity` `seckill_record` `review_analysis`（AI 评价分析）
 
 ## AI 评测
 
@@ -228,6 +264,15 @@ node docs/eval.mjs
 ```
 通过 20/20，准确率 100.0%
 单次完整对话约 0.006 元
+```
+
+商品语义搜索 / 推荐冒烟测试：
+
+```bash
+node docs/test-semantic-search.mjs
+node docs/test-recommendation.mjs
+TOKEN=<登录token> node docs/test-recommendation.mjs   # 验证个性化推荐
+TOKEN=<登录token> node docs/test-seckill.mjs          # 秒杀（会真实创建 1 条订单）
 ```
 
 ## 目录结构
@@ -241,7 +286,10 @@ ecom-ai/
 │   │                User · Merchant · Admin · Ticket · Stats
 │   ├── entity/      User · Product · Sku · Order · Coupon · Review …
 │   ├── service/     OrderService · CartService · CouponService · ReviewService
-│   │                MerchantService · RagService · VectorStoreService
+│   │                MerchantService · RagService · VectorStoreService · ProductSearchService
+│   │                ProductEnrichmentService · RecommendationService · SeckillService
+│   │                ReviewAnalysisService（AI 差评预警）
+│   ├── task/        OrderTimeoutTask · SeckillOrderConsumer（Redis List 消费者）
 │   └── security/    JwtUtil · AuthInterceptor · UserContext · AgentSessionRegistry
 ├── frontend/src/components/
 │   ├── ChatWidget        AI 客服窗（流式 + 工具进度 + 卡片）
@@ -251,9 +299,9 @@ ecom-ai/
 │   ├── OrdersModal       我的订单（支付 / 收货 / 物流 / 评价）
 │   ├── CouponCenter      领券中心
 │   ├── ProfileModal      个人中心（资料 / 地址簿）
-│   ├── MerchantPanel     商户后台（6 模块）
+│   ├── MerchantPanel     商户后台（工作台 / 商品 / 订单 / 售后 / 评价 / 券 / 秒杀）
 │   └── AdminPanel        平台后台（4 模块）
-└── docs/  schema.sql · seed-*.sql · eval.mjs · PROJECT_PLAN.md · SPEC.md · PLATFORM_SPEC.md
+└── docs/  schema.sql · migration-*.sql · seed-*.sql · eval.mjs · PROJECT_PLAN.md · SPEC.md · PLATFORM_SPEC.md
 ```
 
 ## 踩过的坑
@@ -264,16 +312,23 @@ ecom-ai/
 | `@SystemMessage` 不生效 | LangChain4j 注解是方法级 | 每个方法单独标，Prompt 提常量 |
 | SSE 拿不到登录用户 | 回调在别的线程，ThreadLocal 失效 | `AgentSessionRegistry` 绑定会话→用户 |
 | "降噪耳机"搜不到 | 中文无空格，LIKE 整词不匹配 | 完整词 → 2 字滑窗 → 单字降级 |
+| 语义搜索把整个商品库都搜出来 | 关键词 2 字滑窗让「通勤」命中了雨伞/背包 | 语义路径的关键词加成只认完整词/空格分词，滑窗只用于关键词兜底 |
 | 换账号还看到旧订单 | 会话记忆 + 旧 sessionId | 切换账号重置会话 |
 | 改配置不生效 | IDEA 未重新 copy resources | Build → Rebuild Project |
+| Windows 没有 Redis | 官方不再提供 Windows 版 | 用 tporadowski/redis 便携版，`start-redis.bat` 启动 |
+| 秒杀落单失败后名额不回来 | DB 扣库存失败但 Redis 已扣 | 消费者捕获异常 → `handleFailure` 回补库存 + 移出一人一单集合 |
 
 ## 后续可做
 
 - [ ] 订单超时自动关闭（延时消息）
 - [ ] 优惠券叠加规则（平台券 + 店铺券）
-- [ ] 语义搜索（商品走向量检索）
+- [x] 语义搜索（商品走向量检索，混合召回 + 自动降级）
+- [x] 猜你喜欢 / 看了又看（浏览 + 收藏 + 购买历史 + 向量相似度）
+- [x] 秒杀（Redis Lua 原子扣库存 + 一人一单 + Redis List 异步落单 + 失败回补）
 - [ ] 管理后台知识库上传（PDF → 自动切块入库）
-- [ ] AI 商品文案生成 / 评论情感分析 / 客服质检
+- [x] AI 商品文案生成
+- [x] 评论情感分析 / 差评预警（AI 风险分级 + 站内信）
+- [ ] AI 客服质检（会话打分）
 
 ## License
 
