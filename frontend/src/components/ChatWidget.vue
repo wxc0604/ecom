@@ -7,23 +7,60 @@ const input = ref('')
 const sending = ref(false)
 const messages = ref([])
 const bodyEl = ref(null)
+const inputEl = ref(null)
+const showScroll = ref(false)
 const sessionId = ref(localStorage.getItem('ecom_chat_session') || '')
 
 let es = null
 
-const WELCOME = '你好呀～我是小美，可以帮你查商品、查订单、处理退换货 😊'
+/** 首屏快捷问题 */
+const quickPrompts = [
+  { icon: '🎧', text: '有什么降噪耳机推荐？' },
+  { icon: '📦', text: '帮我查一下我的订单到哪了' },
+  { icon: '↩️', text: '收到的商品有问题，怎么退货？' },
+  { icon: '🎁', text: '送女朋友的礼物有什么推荐？' },
+]
 
 function toggle() {
   open.value = !open.value
-  if (open.value && messages.value.length === 0) {
-    messages.value.push({ role: 'assistant', content: WELCOME, tools: [] })
-  }
+  if (open.value) scrollToBottom()
 }
 
-function scrollToBottom() {
+function scrollToBottom(smooth = false) {
   nextTick(() => {
-    if (bodyEl.value) bodyEl.value.scrollTop = bodyEl.value.scrollHeight
+    if (bodyEl.value) {
+      bodyEl.value.scrollTo({
+        top: bodyEl.value.scrollHeight,
+        behavior: smooth ? 'smooth' : 'auto',
+      })
+      showScroll.value = false
+    }
   })
+}
+
+function onBodyScroll() {
+  const el = bodyEl.value
+  if (!el) return
+  showScroll.value = el.scrollHeight - el.scrollTop - el.clientHeight > 80
+}
+
+/** 输入框随内容长高，最多 96px */
+function autoResize() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 96) + 'px'
+}
+
+function resetTextarea() {
+  nextTick(() => {
+    if (inputEl.value) inputEl.value.style.height = 'auto'
+  })
+}
+
+function pickPrompt(text) {
+  ensureOpen()
+  send(text)
 }
 
 /** 极简 markdown：转义 HTML → **粗体** → 换行。够用且不会引入 XSS。 */
@@ -49,11 +86,12 @@ function finish(reply) {
   scrollToBottom()
 }
 
-function send() {
-  const text = input.value.trim()
+function send(textOverride) {
+  const text = (typeof textOverride === 'string' ? textOverride : input.value).trim()
   if (!text || sending.value) return
 
   input.value = ''
+  resetTextarea()
   messages.value.push({ role: 'user', content: text, tools: [] })
 
   const reply = { role: 'assistant', content: '', tools: [], error: '' }
@@ -194,9 +232,7 @@ function onEnter(e) {
 /** 打开聊天窗（供商品卡片的「问问小美」调用） */
 function ensureOpen() {
   open.value = true
-  if (messages.value.length === 0) {
-    messages.value.push({ role: 'assistant', content: WELCOME, tools: [] })
-  }
+  scrollToBottom()
 }
 
 watch(
@@ -240,7 +276,7 @@ function reset() {
     es = null
   }
   sending.value = false
-  messages.value = [{ role: 'assistant', content: WELCOME, tools: [] }]
+  messages.value = []
   sessionId.value = ''
   localStorage.removeItem('ecom_chat_session')
 }
@@ -248,24 +284,49 @@ function reset() {
 
 <template>
   <!-- 悬浮球 -->
-  <button class="fab" :class="{ hidden: open }" @click="toggle" aria-label="打开客服">
+  <button class="fab" :class="{ hidden: open }" @click="toggle" aria-label="打开 AI 客服">
+    <span class="fab-ring"></span>
     <span class="fab-icon">💬</span>
+    <span class="fab-badge">AI</span>
   </button>
 
   <!-- 聊天窗口 -->
   <transition name="slide">
     <div v-if="open" class="panel">
       <header class="head">
-        <div class="avatar">美</div>
+        <div class="avatar">
+          美
+          <i class="online-dot"></i>
+        </div>
         <div class="head-info">
-          <div class="name">小美客服</div>
-          <div class="status"><i class="dot"></i>在线 · 秒回</div>
+          <div class="name">小美 AI 客服 <span class="ai-tag">AI</span></div>
+          <div class="status"><i class="dot"></i>在线 · 秒回 · 会查订单</div>
         </div>
         <button class="icon-btn" title="清空对话" @click="reset">⟲</button>
         <button class="icon-btn" title="收起" @click="toggle">✕</button>
       </header>
 
-      <div ref="bodyEl" class="body">
+      <div ref="bodyEl" class="body" @scroll="onBodyScroll">
+        <!-- 首屏欢迎 / 快捷问题 -->
+        <div v-if="!messages.length" class="hero">
+          <div class="hero-orb">美</div>
+          <h2>你好，我是小美 👋</h2>
+          <p>可以帮你找商品、查订单、处理退换货。试试直接问我：</p>
+          <div class="prompts">
+            <button
+              v-for="p in quickPrompts"
+              :key="p.text"
+              class="prompt"
+              @click="pickPrompt(p.text)"
+            >
+              <span class="prompt-ic">{{ p.icon }}</span>
+              <span class="prompt-text">{{ p.text }}</span>
+              <span class="prompt-arrow">›</span>
+            </button>
+          </div>
+          <div class="hero-hint">AI 生成内容仅供参考 · 售后问题可随时转人工</div>
+        </div>
+
         <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
           <div v-if="m.role === 'assistant'" class="mini-avatar">美</div>
 
@@ -298,14 +359,17 @@ function reset() {
                   :disabled="p.stock <= 0"
                   @click="openProduct(p)"
                 >
-                  购买
+                  查看
                 </button>
               </div>
             </div>
 
             <!-- 订单确认卡片 -->
             <div v-if="m.draft" class="order-card">
-              <div class="order-head">订单确认</div>
+              <div class="order-head">
+                <span>🧾 订单确认</span>
+                <span class="order-tag">AI 生成</span>
+              </div>
               <div class="order-body">
                 <div class="order-name">{{ m.draft.productName }}</div>
                 <div class="order-meta">{{ m.draft.spec }} · ×{{ m.draft.qty }}</div>
@@ -339,17 +403,27 @@ function reset() {
         </div>
       </div>
 
+      <button v-if="showScroll" class="scroll-down" @click="scrollToBottom(true)" aria-label="回到底部">
+        ↓
+      </button>
+
       <footer class="foot">
-        <textarea
-          v-model="input"
-          rows="1"
-          placeholder="想问点什么…（Enter 发送，Shift+Enter 换行）"
-          :disabled="sending"
-          @keydown="onEnter"
-        ></textarea>
-        <button class="send" :disabled="sending || !input.trim()" @click="send">
-          {{ sending ? '···' : '发送' }}
-        </button>
+        <div class="composer">
+          <textarea
+            ref="inputEl"
+            v-model="input"
+            rows="1"
+            placeholder="问问小美：查商品 / 查订单 / 退换货…"
+            :disabled="sending"
+            @input="autoResize"
+            @keydown="onEnter"
+          ></textarea>
+          <button class="send" :disabled="sending || !input.trim()" @click="send()" aria-label="发送">
+            <span v-if="sending" class="send-loading"></span>
+            <span v-else>➤</span>
+          </button>
+        </div>
+        <div class="foot-hint">Enter 发送 · Shift + Enter 换行</div>
       </footer>
     </div>
   </transition>
@@ -362,25 +436,65 @@ function reset() {
   position: fixed;
   right: 28px;
   bottom: 28px;
-  width: 58px;
-  height: 58px;
+  width: 60px;
+  height: 60px;
   border: none;
   border-radius: 50%;
-  background: linear-gradient(135deg, #ff7b4a, #ff5a3c);
+  background: linear-gradient(135deg, #ff8a5c, #ff5a3c 60%, #f0442a);
   color: #fff;
   font-size: 26px;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(255, 90, 60, 0.35);
+  box-shadow: 0 12px 30px rgba(255, 90, 60, 0.38), 0 2px 6px rgba(0, 0, 0, 0.08);
   transition: transform 0.2s, opacity 0.2s;
   z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .fab:hover {
-  transform: translateY(-2px) scale(1.04);
+  transform: translateY(-3px) scale(1.05);
 }
 .fab.hidden {
   opacity: 0;
   pointer-events: none;
   transform: scale(0.6);
+}
+.fab-icon {
+  position: relative;
+  z-index: 1;
+}
+.fab-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 90, 60, 0.28);
+  animation: fabPulse 2.4s ease-out infinite;
+}
+@keyframes fabPulse {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.8;
+  }
+  70% {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+.fab-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  background: #1f2430;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  border: 2px solid #fff;
 }
 
 /* ---------- 面板 ---------- */
@@ -388,79 +502,115 @@ function reset() {
   position: fixed;
   right: 28px;
   bottom: 28px;
-  width: 390px;
-  height: 620px;
-  max-height: calc(100vh - 56px);
+  width: 400px;
+  height: 660px;
+  max-height: calc(100vh - 48px);
   display: flex;
   flex-direction: column;
-  background: #fff;
-  border-radius: 16px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.18);
+  background: #f7f8fb;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: 0 28px 80px rgba(17, 24, 39, 0.26);
   overflow: hidden;
   z-index: 1001;
 }
-
 .slide-enter-active,
 .slide-leave-active {
-  transition: all 0.22s ease;
+  transition: all 0.24s cubic-bezier(0.22, 0.8, 0.3, 1);
 }
 .slide-enter-from,
 .slide-leave-to {
   opacity: 0;
-  transform: translateY(16px) scale(0.97);
+  transform: translateY(18px) scale(0.96);
 }
 
 /* ---------- 头部 ---------- */
 .head {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
-  background: linear-gradient(135deg, #ff7b4a, #ff5a3c);
+  gap: 12px;
+  padding: 16px 18px;
   color: #fff;
+  background: radial-gradient(circle at 85% -20%, rgba(255, 255, 255, 0.28), transparent 45%),
+    linear-gradient(135deg, #ff8a5c, #ff5a3c 55%, #ef4a2c);
+  box-shadow: 0 6px 20px rgba(255, 90, 60, 0.22);
 }
 .avatar {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
   background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 700;
+  backdrop-filter: blur(4px);
+}
+.online-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #34d399;
+  border: 2px solid #ff6a48;
 }
 .head-info {
   flex: 1;
-  line-height: 1.3;
+  min-width: 0;
+  line-height: 1.35;
 }
 .name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 700;
+}
+.ai-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.8px;
+  background: rgba(255, 255, 255, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  padding: 1px 5px;
+  border-radius: 5px;
 }
 .status {
-  font-size: 12px;
-  opacity: 0.9;
   display: flex;
   align-items: center;
   gap: 5px;
+  font-size: 11.5px;
+  opacity: 0.92;
 }
 .dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: #7dffb0;
-  display: inline-block;
 }
 .icon-btn {
-  background: transparent;
   border: none;
+  background: rgba(255, 255, 255, 0.12);
   color: #fff;
-  font-size: 16px;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  font-size: 14px;
   cursor: pointer;
-  opacity: 0.85;
-  padding: 4px 6px;
+  opacity: 0.9;
+  transition: background 0.15s, opacity 0.15s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .icon-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
   opacity: 1;
 }
 
@@ -468,56 +618,159 @@ function reset() {
 .body {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
-  background: #f7f8fa;
+  padding: 18px 16px 8px;
+  background: radial-gradient(circle at 100% 0, rgba(255, 138, 92, 0.07), transparent 34%),
+    linear-gradient(180deg, #f8f9fc, #f4f6fa);
+  scroll-behavior: smooth;
 }
+.body::-webkit-scrollbar {
+  width: 5px;
+}
+.body::-webkit-scrollbar-thumb {
+  background: #d9dde5;
+  border-radius: 999px;
+}
+
+/* 首屏 */
+.hero {
+  padding: 26px 6px 10px;
+  text-align: center;
+  animation: fadeUp 0.35s ease both;
+}
+.hero-orb {
+  width: 74px;
+  height: 74px;
+  margin: 0 auto 16px;
+  border-radius: 24px;
+  background: linear-gradient(135deg, #ff9a72, #ff5a3c);
+  color: #fff;
+  font-size: 28px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 16px 36px rgba(255, 90, 60, 0.32);
+  transform: rotate(-4deg);
+}
+.hero h2 {
+  margin: 0 0 8px;
+  font-size: 20px;
+  color: #1f2430;
+}
+.hero p {
+  margin: 0 auto 18px;
+  max-width: 280px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: #7b8397;
+}
+.prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.prompt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  background: #fff;
+  border: 1px solid #eceef3;
+  border-radius: 12px;
+  color: #3a4050;
+  font-size: 13px;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
+}
+.prompt:hover {
+  transform: translateY(-1px);
+  border-color: #ffc7b5;
+  box-shadow: 0 6px 16px rgba(255, 90, 60, 0.1);
+}
+.prompt-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #fff3ee;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+.prompt-text {
+  flex: 1;
+  text-align: left;
+}
+.prompt-arrow {
+  color: #c3c8d2;
+  font-size: 16px;
+}
+.hero-hint {
+  margin-top: 18px;
+  font-size: 10.5px;
+  color: #a8adb6;
+  line-height: 1.6;
+}
+
+/* 消息行 */
 .row {
   display: flex;
-  gap: 8px;
-  margin-bottom: 14px;
+  gap: 9px;
+  margin-bottom: 16px;
   align-items: flex-start;
+  animation: fadeUp 0.25s ease both;
 }
 .row.user {
   justify-content: flex-end;
 }
 .mini-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: #ffe3d8;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #ffe2d7, #ffd1c1);
   color: #ff5a3c;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(255, 90, 60, 0.12);
 }
 .bubble-wrap {
-  max-width: 76%;
+  max-width: 78%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 .row.user .bubble-wrap {
   align-items: flex-end;
 }
 .bubble {
-  padding: 10px 13px;
-  border-radius: 12px;
+  padding: 11px 14px;
+  border-radius: 14px;
   font-size: 14px;
-  line-height: 1.65;
+  line-height: 1.7;
   word-break: break-word;
   background: #fff;
-  border: 1px solid #ececf0;
-  border-top-left-radius: 4px;
+  color: #333a48;
+  border: 1px solid #edeff4;
+  border-top-left-radius: 5px;
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.04);
+}
+.bubble :deep(strong) {
+  color: #1f2430;
 }
 .row.user .bubble {
-  background: #ff5a3c;
+  background: linear-gradient(135deg, #ff7b52, #ff5a3c);
   color: #fff;
   border: none;
-  border-top-left-radius: 12px;
-  border-top-right-radius: 4px;
+  border-top-left-radius: 14px;
+  border-top-right-radius: 5px;
+  box-shadow: 0 6px 16px rgba(255, 90, 60, 0.22);
 }
 
 /* 工具状态 */
@@ -525,13 +778,23 @@ function reset() {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  color: #8a8f99;
-  background: #fff;
-  border: 1px solid #ececf0;
-  border-radius: 999px;
-  padding: 4px 10px;
   width: fit-content;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: #7b8397;
+  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid #e8ebf1;
+  border-radius: 999px;
+}
+.tool-chip.done {
+  color: #5f8f78;
+  background: #f2fbf6;
+  border-color: #d9f2e5;
+}
+.tool-chip.failed {
+  color: #b4534a;
+  background: #fff4f2;
+  border-color: #ffd9d3;
 }
 .ok {
   color: #22b573;
@@ -555,13 +818,13 @@ function reset() {
 .typing {
   display: flex;
   gap: 4px;
-  padding: 14px 16px;
+  padding: 15px 16px;
 }
 .typing i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #c7cbd3;
+  background: #ffb39c;
   animation: bounce 1.2s infinite;
 }
 .typing i:nth-child(2) {
@@ -575,7 +838,7 @@ function reset() {
   60%,
   100% {
     transform: translateY(0);
-    opacity: 0.5;
+    opacity: 0.45;
   }
   30% {
     transform: translateY(-4px);
@@ -585,10 +848,11 @@ function reset() {
 
 .error {
   font-size: 12px;
-  color: #d9483b;
-  background: #fff1ef;
-  border-radius: 8px;
-  padding: 8px 10px;
+  color: #c24136;
+  background: #fff3f1;
+  border: 1px solid #ffd9d3;
+  border-radius: 10px;
+  padding: 8px 11px;
 }
 
 /* ---------- 商品卡片 ---------- */
@@ -603,16 +867,22 @@ function reset() {
   gap: 10px;
   align-items: center;
   background: #fff;
-  border: 1px solid #ececf0;
-  border-radius: 10px;
+  border: 1px solid #eceef3;
+  border-radius: 12px;
   padding: 8px;
+  transition: box-shadow 0.15s, transform 0.15s;
+}
+.prod-card:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 20px rgba(17, 24, 39, 0.07);
 }
 .prod-card img {
-  width: 56px;
-  height: 56px;
-  border-radius: 8px;
+  width: 58px;
+  height: 58px;
+  border-radius: 9px;
   object-fit: cover;
   flex-shrink: 0;
+  background: #f4f5f8;
 }
 .prod-info {
   flex: 1;
@@ -621,6 +891,7 @@ function reset() {
 .prod-name {
   font-size: 13px;
   font-weight: 600;
+  color: #2b3140;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -628,7 +899,7 @@ function reset() {
 .prod-points {
   font-size: 11px;
   color: #9aa0a9;
-  margin: 2px 0 4px;
+  margin: 2px 0 5px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -644,11 +915,11 @@ function reset() {
   font-weight: 700;
 }
 .prod-stock {
-  font-size: 11px;
-  color: #22b573;
+  font-size: 10.5px;
+  color: #1f9d6b;
   background: #e9f8f0;
-  border-radius: 4px;
-  padding: 1px 5px;
+  border-radius: 5px;
+  padding: 1px 6px;
 }
 .prod-stock.out {
   color: #9aa0a9;
@@ -656,16 +927,23 @@ function reset() {
 }
 .prod-buy {
   flex-shrink: 0;
-  border: none;
+  border: 1px solid #ffd0c0;
   border-radius: 8px;
-  padding: 7px 12px;
-  background: #ff5a3c;
-  color: #fff;
+  padding: 7px 11px;
+  background: #fff6f2;
+  color: #ff5a3c;
   font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
+  transition: background 0.15s;
+}
+.prod-buy:hover:not(:disabled) {
+  background: #ffebe3;
 }
 .prod-buy:disabled {
-  background: #e3e6eb;
+  color: #b9bec7;
+  background: #f4f5f8;
+  border-color: #e8ebf1;
   cursor: not-allowed;
 }
 
@@ -673,25 +951,38 @@ function reset() {
 .order-card {
   background: #fff;
   border: 1px solid #ffd9cc;
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
   width: 100%;
-  box-shadow: 0 2px 8px rgba(255, 90, 60, 0.08);
+  box-shadow: 0 6px 18px rgba(255, 90, 60, 0.08);
 }
 .order-head {
-  background: #fff6f2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: linear-gradient(135deg, #fff6f2, #ffefe8);
   color: #ff5a3c;
   font-size: 12px;
   font-weight: 600;
-  padding: 8px 12px;
-  border-bottom: 1px solid #ffe7de;
+  padding: 9px 13px;
+  border-bottom: 1px solid #ffe4da;
+}
+.order-tag {
+  font-size: 9px;
+  font-weight: 600;
+  color: #ff8a6a;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid #ffddcf;
+  border-radius: 5px;
+  padding: 1px 5px;
 }
 .order-body {
-  padding: 12px;
+  padding: 13px;
 }
 .order-name {
   font-size: 14px;
   font-weight: 600;
+  color: #2b3140;
   margin-bottom: 4px;
 }
 .order-meta {
@@ -715,79 +1006,147 @@ function reset() {
 .order-actions {
   display: flex;
   gap: 8px;
-  padding: 0 12px 12px;
+  padding: 0 13px 13px;
 }
 .btn-primary {
   flex: 1;
   border: none;
-  border-radius: 8px;
-  padding: 9px 0;
-  background: #ff5a3c;
+  border-radius: 9px;
+  padding: 10px 0;
+  background: linear-gradient(135deg, #ff7b52, #ff5a3c);
   color: #fff;
   font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
 }
 .btn-primary:hover {
-  background: #f04a2c;
+  filter: brightness(1.03);
 }
 .btn-ghost {
   border: 1px solid #e3e6eb;
-  border-radius: 8px;
-  padding: 9px 16px;
+  border-radius: 9px;
+  padding: 10px 16px;
   background: #fff;
   color: #666;
   font-size: 14px;
   cursor: pointer;
 }
 .order-state {
-  padding: 0 12px 12px;
+  padding: 0 13px 13px;
   font-size: 13px;
   color: #8a8f99;
 }
 .order-state.ok {
-  color: #22b573;
+  color: #1f9d6b;
 }
 .order-state.bad {
-  color: #d9483b;
+  color: #c24136;
+}
+
+/* 回到底部 */
+.scroll-down {
+  position: absolute;
+  right: 18px;
+  bottom: 96px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid #eceef3;
+  background: #fff;
+  color: #7b8397;
+  font-size: 15px;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(17, 24, 39, 0.12);
+  z-index: 5;
+  animation: fadeUp 0.2s ease both;
 }
 
 /* ---------- 输入区 ---------- */
 .foot {
+  padding: 10px 14px 8px;
+  background: rgba(255, 255, 255, 0.92);
+  border-top: 1px solid #eef0f4;
+  backdrop-filter: blur(8px);
+}
+.composer {
   display: flex;
+  align-items: flex-end;
   gap: 8px;
-  padding: 12px;
-  border-top: 1px solid #eef0f3;
   background: #fff;
+  border: 1px solid #e6e9f0;
+  border-radius: 16px;
+  padding: 6px 6px 6px 12px;
+  box-shadow: 0 2px 8px rgba(17, 24, 39, 0.04);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.composer:focus-within {
+  border-color: #ffb39c;
+  box-shadow: 0 0 0 3px rgba(255, 90, 60, 0.1);
 }
 textarea {
   flex: 1;
   resize: none;
-  border: 1px solid #e3e6eb;
-  border-radius: 10px;
-  padding: 9px 12px;
+  border: none;
+  outline: none;
+  background: transparent;
+  padding: 7px 0;
   font-size: 14px;
   font-family: inherit;
   line-height: 1.5;
-  outline: none;
   max-height: 96px;
+  color: #2b3140;
 }
-textarea:focus {
-  border-color: #ffb39c;
-  box-shadow: 0 0 0 3px rgba(255, 90, 60, 0.1);
+textarea::placeholder {
+  color: #a8adb6;
 }
 .send {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
   border: none;
-  border-radius: 10px;
-  padding: 0 16px;
-  background: #ff5a3c;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ff7b52, #ff5a3c);
   color: #fff;
-  font-size: 14px;
+  font-size: 16px;
   cursor: pointer;
-  transition: background 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.15s, filter 0.15s;
+}
+.send:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
 }
 .send:disabled {
-  background: #ffc6b5;
+  background: #e3e6eb;
+  color: #b9bec7;
   cursor: not-allowed;
+}
+.send-loading {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.foot-hint {
+  text-align: center;
+  font-size: 10px;
+  color: #b3b8c2;
+  margin-top: 6px;
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @media (max-width: 480px) {
@@ -803,5 +1162,12 @@ textarea:focus {
     right: 18px;
     bottom: 18px;
   }
+  .body {
+    padding: 14px 12px 6px;
+  }
+  .bubble-wrap {
+    max-width: 84%;
+  }
 }
+
 </style>
