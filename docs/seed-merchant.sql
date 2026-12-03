@@ -18,7 +18,7 @@ ALTER TABLE orders ADD COLUMN shop_id BIGINT NULL AFTER session_id;
 
 -- 演示店铺：店主为演示账号 1001
 INSERT INTO shop (id, owner_user_id, name, description, status)
-VALUES (1, 1001, '小美优选旗舰店', '专注数码、家居与运动好物', 'OPEN')
+VALUES (1, 1001, '星选优选旗舰店', '专注数码、家居与运动好物', 'OPEN')
 ON DUPLICATE KEY UPDATE name = VALUES(name);
 
 UPDATE product SET shop_id = 1 WHERE shop_id IS NULL OR shop_id = 0;

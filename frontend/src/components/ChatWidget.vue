@@ -229,7 +229,7 @@ function onEnter(e) {
   }
 }
 
-/** 打开聊天窗（供商品卡片的「问问小美」调用） */
+/** 打开聊天窗（供商品卡片的「问问小星」调用） */
 function ensureOpen() {
   open.value = true
   scrollToBottom()
@@ -295,11 +295,11 @@ function reset() {
     <div v-if="open" class="panel">
       <header class="head">
         <div class="avatar">
-          美
+          星
           <i class="online-dot"></i>
         </div>
         <div class="head-info">
-          <div class="name">小美 AI 客服 <span class="ai-tag">AI</span></div>
+          <div class="name">小星 AI 客服 <span class="ai-tag">AI</span></div>
           <div class="status"><i class="dot"></i>在线 · 秒回 · 会查订单</div>
         </div>
         <button class="icon-btn" title="清空对话" @click="reset">⟲</button>
@@ -309,8 +309,8 @@ function reset() {
       <div ref="bodyEl" class="body" @scroll="onBodyScroll">
         <!-- 首屏欢迎 / 快捷问题 -->
         <div v-if="!messages.length" class="hero">
-          <div class="hero-orb">美</div>
-          <h2>你好，我是小美 👋</h2>
+          <div class="hero-orb">星</div>
+          <h2>你好，我是小星 👋</h2>
           <p>可以帮你找商品、查订单、处理退换货。试试直接问我：</p>
           <div class="prompts">
             <button
@@ -328,7 +328,7 @@ function reset() {
         </div>
 
         <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
-          <div v-if="m.role === 'assistant'" class="mini-avatar">美</div>
+          <div v-if="m.role === 'assistant'" class="mini-avatar">星</div>
 
           <div class="bubble-wrap">
             <!-- 工具调用过程 -->
@@ -413,7 +413,7 @@ function reset() {
             ref="inputEl"
             v-model="input"
             rows="1"
-            placeholder="问问小美：查商品 / 查订单 / 退换货…"
+            placeholder="问问小星：查商品 / 查订单 / 退换货…"
             :disabled="sending"
             @input="autoResize"
             @keydown="onEnter"

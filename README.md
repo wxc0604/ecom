@@ -1,4 +1,4 @@
-# 小美商城 · AI 电商平台
+# 星选商城 · AI 电商平台
 
 一套可运行的电商平台，含 **用户端 / 商户端 / 平台管理端** 三端，并内置 **AI 智能客服 Agent**（RAG + 工具调用）。
 
@@ -120,6 +120,7 @@ mysql -u root -p < docs/migration-product-embedding.sql
 mysql -u root -p < docs/migration-seckill.sql
 mysql -u root -p < docs/migration-review-analysis.sql
 mysql -u root -p < docs/migration-chat-quality.sql
+mysql -u root -p < docs/migration-indexes.sql
 mysql -u root -p < docs/seed-more-products.sql
 mysql -u root -p < docs/seed-merchant.sql
 mysql -u root -p < docs/seed-review.sql
@@ -260,6 +261,36 @@ Redis 只负责挡住瞬时流量，订单和库存最终以 MySQL 为准；DB �
 `coupon_template` `user_coupon` `review` `refund` `ticket` `kb_document` `kb_chunk`
 `product_embedding`（商品向量索引） `seckill_activity` `seckill_record` `review_analysis`（AI 评价分析）
 `chat_session` `chat_message` `chat_quality`（聊天记录 + AI 质检）
+
+## 测试与 CI
+
+本地测试需要独立的 `ecom_ai_test` 库（不影响开发库）：
+
+```bash
+mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS ecom_ai_test CHARACTER SET utf8mb4"
+mysql -u root -p ecom_ai_test < backend/src/test/resources/schema-test.sql
+cd backend && mvn test
+```
+
+默认使用 `root/123456` 连接测试库；密码不同时：
+
+```bash
+DB_PASSWORD=你的密码 mvn test
+```
+
+秒杀并发测试需要真实 Redis，默认跳过；本地启动 Redis 后：
+
+```bash
+RUN_REDIS_TESTS=true mvn test
+```
+
+覆盖的关键不变量：
+- 草稿订单不扣库存，人工确认才扣且只能扣一次
+- 库存不足时订单与库存一起回滚
+- 用户不能支付别人的订单；普通用户不能访问平台端；无店铺账号不能用商户端
+- 20 个用户并发抢 5 个秒杀库存，只能成功 5 个
+
+CI：`.github/workflows/ci.yml`，push / PR 时自动启动 MySQL 8 + Redis 7，跑后端测试和前端构建。
 
 ## AI 评测
 

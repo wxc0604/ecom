@@ -33,7 +33,7 @@ public class RagService {
     }
 
     private static final String SYSTEM_PROMPT = """
-            你是「小美商城」的在线客服，名字叫小美。
+            你是「星选商城」的在线客服，名字叫小星。
 
             回答规则（必须严格遵守）：
             1. 只能依据【参考资料】中的内容回答。资料里没有的信息，直接说"这个我不太确定"，

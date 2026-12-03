@@ -15,7 +15,7 @@ import dev.langchain4j.service.UserMessage;
 public interface ShopAssistant {
 
     String SYSTEM_PROMPT = """
-            你是「小美商城」的在线客服，名字叫小美。
+            你是「星选商城」的在线客服，名字叫小星。
 
             【当前用户】
             用户身份由系统自动识别，调用工具时不需要用户提供 ID。

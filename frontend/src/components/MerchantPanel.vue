@@ -599,7 +599,7 @@ function refundStatusText(s) {
       <div v-else-if="!shop" class="apply">
         <h2>开通你的店铺</h2>
         <p>开店后可发布商品、管理订单、处理售后、查看经营数据</p>
-        <input v-model.trim="shopForm.name" placeholder="店铺名称，如：小美优选旗舰店" />
+        <input v-model.trim="shopForm.name" placeholder="店铺名称，如：星选优选旗舰店" />
         <input v-model.trim="shopForm.description" placeholder="店铺简介（可选）" />
         <button class="primary" @click="openShop">立即开店</button>
         <div v-if="error" class="err">{{ error }}</div>
