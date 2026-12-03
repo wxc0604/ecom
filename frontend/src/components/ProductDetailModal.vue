@@ -1,10 +1,14 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { apiFetch, authStore, rankStore } from '../store'
 
 const favorited = ref(false)
 const shop = ref(null)
 const reviewTab = ref('comments') // comments | rating
+const dialog = ref(null)
+const introSection = ref(null)
+const reviewSection = ref(null)
+const similarSection = ref(null)
 
 /** 该商品上过的榜单（首页聚合的榜单数据） */
 const badges = computed(() => {
@@ -13,9 +17,9 @@ const badges = computed(() => {
   const h = at(rankStore.hot)
   const g = at(rankStore.good)
   const n = at(rankStore.newest)
-  if (h >= 0) list.push({ text: `🔥 热销 TOP${h + 1}`, cls: 'hot' })
-  if (g >= 0) list.push({ text: `⭐ 好评 TOP${g + 1}`, cls: 'good' })
-  if (n >= 0) list.push({ text: `🆕 新品 TOP${n + 1}`, cls: 'new' })
+  if (h >= 0) list.push(`热销第 ${h + 1} 名`)
+  if (g >= 0) list.push(`好评第 ${g + 1} 名`)
+  if (n >= 0) list.push(`新品第 ${n + 1} 名`)
   return list
 })
 
@@ -47,9 +51,24 @@ const descSections = computed(() => {
 })
 
 const selected = computed(() => skus.value.find((s) => s.id === skuId.value) || null)
-const totalStock = computed(() => skus.value.reduce((s, x) => s + (x.stock || 0), 0))
+const skuCover = computed(() => selected.value?.coverUrl?.trim())
+const failedCover = ref('')
+const mainImage = computed(() => skuCover.value && skuCover.value !== failedCover.value ? skuCover.value : props.product.coverUrl)
+
+function useProductCover() {
+  if (mainImage.value === skuCover.value) failedCover.value = skuCover.value
+}
+const sellingPoints = computed(() => [...new Set((props.product.sellingPoints || '').split(/[,，]/).map(text => text.trim()).filter(Boolean))])
+
+function selectSku(sku) {
+  skuId.value = sku.id
+  qty.value = Math.min(qty.value, sku.stock)
+}
+
+onBeforeUnmount(() => dialog.value.close())
 
 onMounted(async () => {
+  dialog.value.showModal()
   try {
     const [skuRes, sumRes, revRes] = await Promise.all([
       apiFetch(`/api/products/${props.product.id}/skus`),
@@ -143,7 +162,7 @@ function goBuy() {
     return
   }
   emit('buy', {
-    product: props.product,
+    product: { ...props.product, coverUrl: mainImage.value },
     skuId: selected.value.id,
     qty: qty.value,
     spec: selected.value.spec,
@@ -176,386 +195,380 @@ async function addToCart() {
 </script>
 
 <template>
-  <div class="mask" @click.self="emit('close')">
-    <div class="dialog">
-      <button class="x" @click="emit('close')">✕</button>
+  <dialog ref="dialog" class="product-detail-dialog dialog" aria-labelledby="detail-name" @cancel.prevent="emit('close')" @keydown.esc.prevent.stop="emit('close')" @click.self="emit('close')">
+    <header class="detail-bar">
+      <nav aria-label="商品详情导航">
+        <button type="button" class="overview-link" @click="dialog?.scrollTo({ top: 0 })">商品概览</button>
+        <button v-if="descSections.length" type="button" @click="introSection?.scrollIntoView({ block: 'start' })">商品介绍</button>
+        <button type="button" @click="reviewSection?.scrollIntoView({ block: 'start' })">买家评价</button>
+        <button v-if="similar.length" type="button" @click="similarSection?.scrollIntoView({ block: 'start' })">看了又看</button>
+      </nav>
+      <button class="x" type="button" aria-label="关闭商品详情" @click="emit('close')">×</button>
+    </header>
 
-      <!-- 上半部分：左图 + 右信息 -->
+    <div class="detail-body">
       <div class="hero">
         <div class="gallery">
-          <img :src="product.coverUrl" :alt="product.name" class="main-img" />
-        </div>
-
-        <div class="buy-box">
-          <div v-if="badges.length" class="badges">
-            <span v-for="b in badges" :key="b.text" class="rbadge" :class="b.cls">{{ b.text }}</span>
-          </div>
-          <h1 class="name">{{ product.name }}</h1>
-          <div class="tags">
-            <span class="tag">{{ product.category }}</span>
-            <span v-if="product.brand" class="tag">{{ product.brand }}</span>
-          </div>
-
-          <div class="price-box">
-            <span class="price">¥{{ product.price }}</span>
-            <span class="sold">已售 {{ product.soldCount || 0 }} 件</span>
-          </div>
-
-          <div class="meta-line">
-            <span class="m-score">★ {{ summary?.avg ?? '-' }}</span>
-            <span>好评率 {{ summary?.goodRate ?? 0 }}%</span>
-            <span>{{ reviews.length }} 条评价</span>
-            <span>{{ totalStock > 0 ? `库存 ${totalStock} 件` : '暂时缺货' }}</span>
-          </div>
-
-          <div class="points">{{ product.sellingPoints }}</div>
-
-          <div class="field">
-            <div class="label">选择规格</div>
-            <div class="spec-list">
-              <button
-                v-for="s in skus"
-                :key="s.id"
-                class="spec"
-                :class="{ active: s.id === skuId, disabled: s.stock <= 0 }"
-                :disabled="s.stock <= 0"
-                @click="skuId = s.id"
-              >
-                {{ s.spec }}
-                <small>{{ s.stock > 0 ? `剩 ${s.stock}` : '缺货' }}</small>
-              </button>
-            </div>
-          </div>
-
-          <div class="field">
-            <div class="label">数量</div>
-            <div class="qty">
-              <button :disabled="qty <= 1" @click="qty--">−</button>
-              <span>{{ qty }}</span>
-              <button :disabled="!selected || qty >= selected.stock" @click="qty++">+</button>
-            </div>
-          </div>
-
+          <img :key="mainImage" :src="mainImage" :alt="product.name" class="main-img" decoding="async" @error="useProductCover" />
           <div v-if="shop" class="shop-row">
-            <div class="shop-avatar">{{ shop.name?.slice(0, 1) }}</div>
+            <span class="shop-avatar" aria-hidden="true">{{ shop.name?.slice(0, 1) }}</span>
             <div class="shop-info">
               <div class="shop-name">{{ shop.name }}</div>
               <div class="shop-sub">{{ shop.followers }} 粉丝 · {{ shop.productCount }} 件在售</div>
             </div>
-            <button class="follow-btn" :class="{ on: shop.followed }" @click="toggleFollow">
+            <button class="follow-btn" type="button" :aria-pressed="!!shop.followed" @click="toggleFollow">
               {{ shop.followed ? '已关注' : '+ 关注' }}
             </button>
           </div>
+        </div>
+
+        <section class="buy-box" aria-labelledby="detail-name">
+          <div class="product-meta">
+            <span v-if="product.category">{{ product.category }}</span>
+            <span v-if="product.brand">{{ product.brand }}</span>
+            <span v-for="badge in badges" :key="badge" class="rank-badge">{{ badge }}</span>
+          </div>
+          <h1 id="detail-name" class="name" tabindex="-1" autofocus>{{ product.name }}</h1>
+
+          <div v-if="summary?.count" class="meta-line">
+            <span class="m-score"><span aria-hidden="true">★</span> {{ summary.avg }} 分</span>
+            <span>好评率 {{ summary.goodRate }}%</span>
+            <button type="button" @click="reviewSection?.scrollIntoView({ block: 'start' })">{{ summary.count }} 条评价</button>
+          </div>
+
+          <div class="price-box">
+            <span class="price" aria-live="polite"><span>¥</span>{{ selected?.price ?? product.price }}</span>
+            <span class="sold">已售 {{ product.soldCount || 0 }} 件</span>
+          </div>
+
+          <ul v-if="sellingPoints.length" class="points" aria-label="商品卖点">
+            <li v-for="point in sellingPoints" :key="point">{{ point }}</li>
+          </ul>
+
+          <fieldset class="field">
+            <legend>选择规格</legend>
+            <div v-if="loading" class="field-note" role="status">正在加载规格…</div>
+            <div v-else-if="skus.length" class="spec-list">
+              <button
+                v-for="sku in skus"
+                :key="sku.id"
+                type="button"
+                class="spec"
+                :aria-pressed="sku.id === skuId"
+                :disabled="sku.stock <= 0"
+                @click="selectSku(sku)"
+              >
+                <span>{{ sku.spec }}</span>
+                <small>{{ sku.stock > 0 ? `剩 ${sku.stock} 件` : '缺货' }}</small>
+              </button>
+            </div>
+            <div v-else-if="!error" class="field-note">暂无可选规格</div>
+          </fieldset>
+
+          <div class="quantity-row">
+            <span class="quantity-label">数量</span>
+            <div class="qty" role="group" aria-label="购买数量">
+              <button type="button" aria-label="减少数量" :disabled="qty <= 1" @click="qty--">−</button>
+              <span>{{ qty }}</span>
+              <button type="button" aria-label="增加数量" :disabled="!selected || qty >= selected.stock" @click="qty++">+</button>
+            </div>
+          </div>
 
           <div class="actions">
-            <button class="fav-btn" :class="{ on: favorited }" @click="toggleFavorite">
-              {{ favorited ? '♥ 已收藏' : '♡ 收藏' }}
+            <button class="fav-btn" type="button" :aria-pressed="favorited" @click="toggleFavorite">
+              <span aria-hidden="true">{{ favorited ? '♥' : '♡' }}</span> {{ favorited ? '已收藏' : '收藏' }}
             </button>
-            <button class="cart-btn" @click="addToCart">加入购物车</button>
-            <button class="buy-btn" @click="goBuy">立即购买</button>
+            <button class="cart-btn" type="button" :disabled="!selected" @click="addToCart">加入购物车</button>
+            <button class="buy-btn" type="button" :disabled="!selected" @click="goBuy">立即购买</button>
           </div>
-
-          <div v-if="error" class="err">{{ error }}</div>
-        </div>
+          <div v-if="error" class="err" role="alert">{{ error }}</div>
+        </section>
       </div>
 
-      <!-- 下半部分：详情 + 评价 -->
-      <div v-if="descSections.length" class="desc">
-        <div class="label">商品详情</div>
-        <div v-for="(s, i) in descSections" :key="i" class="desc-sec">
-          <div v-if="s.title" class="desc-title">{{ s.title }}</div>
-          <p>{{ s.body }}</p>
+      <section v-if="descSections.length" ref="introSection" class="detail-section desc" aria-labelledby="intro-title">
+        <h2 id="intro-title">商品介绍</h2>
+        <div class="desc-grid">
+          <article v-for="(section, i) in descSections" :key="i" class="desc-sec">
+            <h3 v-if="section.title" class="desc-title">{{ section.title }}</h3>
+            <p>{{ section.body }}</p>
+          </article>
         </div>
-      </div>
+      </section>
 
-      <!-- 评价 -->
-      <div class="reviews">
+      <section ref="reviewSection" class="detail-section reviews" aria-labelledby="reviews-title">
         <div class="review-head">
-          <div class="review-tabs">
-            <button :class="{ on: reviewTab === 'comments' }" @click="reviewTab = 'comments'">
-              买家评论（{{ reviews.length }}）
+          <h2 id="reviews-title">买家评价</h2>
+          <div class="review-tabs" role="group" aria-label="评价展示方式">
+            <button type="button" :aria-pressed="reviewTab === 'comments'" @click="reviewTab = 'comments'">
+              评论（{{ summary?.count ?? reviews.length }}）
             </button>
-            <button :class="{ on: reviewTab === 'rating' }" @click="reviewTab = 'rating'">
-              评分统计
-            </button>
-          </div>
-          <div v-if="summary && summary.count > 0" class="head-score">
-            <span class="hs-stars">★★★★★</span>
-            <b>{{ summary.avg }}</b>
-            <span class="hs-good">好评率 {{ summary.goodRate }}%</span>
+            <button type="button" :aria-pressed="reviewTab === 'rating'" @click="reviewTab = 'rating'">评分统计</button>
           </div>
         </div>
 
-        <!-- 评分统计 -->
         <div v-if="reviewTab === 'rating'">
-          <div v-if="summary && summary.count > 0" class="rating-panel">
+          <div v-if="summary?.count" class="rating-panel">
             <div class="rp-left">
-              <div class="rp-avg">{{ summary.avg }}</div>
-              <div class="rp-stars">★★★★★</div>
+              <div class="rp-avg">{{ summary.avg }}<small> / 5</small></div>
               <div class="rp-count">{{ summary.count }} 条评价</div>
             </div>
             <div class="rp-right">
               <div class="rp-good">好评率 <b>{{ summary.goodRate }}%</b></div>
-              <div v-for="s in [5, 4, 3, 2, 1]" :key="s" class="bar-row">
-                <span class="bar-label">{{ s }} 星</span>
-                <div class="bar"><i :style="{ width: barPct(s) + '%' }"></i></div>
-                <span class="bar-num">{{ (summary.distribution && summary.distribution[s]) || 0 }}</span>
+              <div v-for="star in [5, 4, 3, 2, 1]" :key="star" class="bar-row">
+                <span>{{ star }} 星</span>
+                <div class="bar" aria-hidden="true"><i :style="{ width: barPct(star) + '%' }"></i></div>
+                <span>{{ summary.distribution?.[star] ?? 0 }} 条</span>
               </div>
             </div>
           </div>
-          <div v-else class="no-review">还没有评分数据</div>
+          <p v-else class="no-review">暂无评分</p>
         </div>
 
-        <!-- 评论列表 -->
         <div v-else>
-          <div v-if="!reviews.length" class="no-review">还没有评价，购买后可以来评价哦～</div>
-          <div v-for="r in reviews" :key="r.id" class="review">
+          <p v-if="!reviews.length" class="no-review">暂无买家评价</p>
+          <article v-for="review in reviews" :key="review.id" class="review">
             <div class="review-top">
-              <span class="r-user">{{ r.userNickname }}</span>
-              <span class="r-stars">{{ '★'.repeat(r.score) }}{{ '☆'.repeat(5 - r.score) }}</span>
-              <span class="r-spec">{{ r.spec }}</span>
+              <span class="r-user">{{ review.userNickname }}</span>
+              <span class="r-stars"><span aria-hidden="true">★</span> {{ review.score }} 分</span>
+              <span v-if="review.spec" class="r-spec">{{ review.spec }}</span>
             </div>
-            <div v-if="r.content" class="r-content">{{ r.content }}</div>
-            <div v-if="r.images && r.images.length" class="r-images">
-              <img v-for="(u, i) in r.images" :key="i" :src="u" />
+            <p v-if="review.content" class="r-content">{{ review.content }}</p>
+            <div v-if="review.images?.length" class="r-images">
+              <img v-for="(url, i) in review.images" :key="i" :src="url" alt="买家晒单" loading="lazy" />
             </div>
-            <div v-if="r.merchantReply" class="r-reply">
-              <b>商家回复：</b>{{ r.merchantReply }}
-            </div>
-          </div>
+            <div v-if="review.merchantReply" class="r-reply"><b>商家回复：</b>{{ review.merchantReply }}</div>
+          </article>
         </div>
-      </div>
+      </section>
 
-      <!-- 看了又看 -->
-      <div v-if="similar.length" class="similar">
-        <div class="label">看了又看</div>
+      <section v-if="similar.length" ref="similarSection" class="detail-section similar" aria-labelledby="similar-title">
+        <h2 id="similar-title">看了又看</h2>
         <div class="similar-row">
-          <button v-for="p in similar" :key="p.id" class="sim-card" @click="emit('open-product', p)">
-            <img :src="p.coverUrl" :alt="p.name" loading="lazy" />
-            <div class="sim-name">{{ p.name }}</div>
-            <div class="sim-meta">
-              <span class="sim-price">¥{{ p.price }}</span>
-              <span v-if="p.recommendReason" class="sim-reason">{{ p.recommendReason }}</span>
-            </div>
+          <button v-for="item in similar" :key="item.id" class="sim-card" type="button" @click="emit('open-product', item)">
+            <img :src="item.coverUrl" alt="" loading="lazy" />
+            <span class="sim-name" :title="item.name">{{ item.name }}</span>
+            <span class="sim-meta">
+              <span class="sim-price">¥{{ item.price }}</span>
+              <span v-if="item.recommendReason" class="sim-reason" :title="item.recommendReason">{{ item.recommendReason }}</span>
+            </span>
           </button>
         </div>
-      </div>
-
+      </section>
     </div>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
-.mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 2000; }
 .dialog {
-  position: relative;
-  width: 96vw;
-  max-width: 1440px;
-  height: 92vh;
-  overflow-y: auto;
+  --ink: #172a47;
+  --muted: #50637d;
+  --accent: #244e87;
+  --border: #d8e3ef;
+  --tint: #edf4fb;
+  width: min(1160px, calc(100% - 48px));
+  max-width: none;
+  min-width: 0;
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #a4b6cb transparent;
+  border: 1px solid #d4e1ef;
+  border-radius: 22px;
   background: #fff;
-  border-radius: 20px;
-  padding: 34px 48px 0;
-  box-shadow: 0 30px 80px rgba(0,0,0,.3);
+  color: var(--ink);
+  box-shadow: 0 24px 80px #0d1c3d50;
 }
-.x { position: absolute; right: 14px; top: 12px; background: none; border: none; font-size: 16px; color: #b0b5bd; cursor: pointer; }
-/* ---------- 上半部分：左图右信息 ---------- */
-.hero { display: flex; gap: 48px; align-items: flex-start; }
-/* 标题自带 margin 会让右侧整体下移，去掉后与左图顶边对齐 */
-.gallery { flex-shrink: 0; }
-.main-img {
-  width: 480px;
-  height: 480px;
-  object-fit: cover;
-  border-radius: 18px;
-  background: #f7f8fa;
-  display: block;
-}
-.buy-box { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.badges { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
-.rbadge { font-size: 12px; font-weight: 600; color: #fff; border-radius: 6px; padding: 4px 10px; }
-.rbadge.hot { background: #ff5a3c; }
-.rbadge.good { background: #ff9f1c; }
-.rbadge.new { background: #4c6ef5; }
-.buy-box .name { margin: 0; font-size: 26px; font-weight: 700; line-height: 1.4; padding-right: 40px; }
-.buy-box .tags { margin: 12px 0 0; }
-.price-box {
+
+.dialog::backdrop { background: #172a45a6; backdrop-filter: blur(4px); }
+
+.detail-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
-  align-items: baseline;
-  gap: 18px;
-  background: linear-gradient(135deg, #fff6f2, #fff);
-  border: 1px solid #ffe0d5;
-  border-radius: 14px;
-  padding: 18px 22px;
-  margin: 18px 0 14px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 63px;
+  padding: 8px clamp(16px, 3.2vw, 40px);
+  border-bottom: 1px solid var(--border);
+  background: #f1f6fc;
 }
-.price-box .price { color: #ff5a3c; font-size: 38px; font-weight: 700; }
-.price-box .sold { color: #8a8f99; font-size: 13px; }
-.meta-line { display: flex; gap: 22px; font-size: 13px; color: #8a8f99; flex-wrap: wrap; }
-.meta-line .m-score { color: #ff9f1c; font-weight: 600; }
-.field { margin-top: 18px; }
-.actions { display: flex; gap: 12px; margin-top: 24px; }
-.fav-btn, .cart-btn, .buy-btn {
-  border-radius: 12px;
-  padding: 15px 0;
-  font-size: 15px;
-  cursor: pointer;
-  transition: all .15s;
-}
-.fav-btn {
-  flex: 0 0 130px;
-  background: #fff;
-  border: 1px solid #e3e6eb;
-  color: #666;
-}
-.fav-btn:hover { border-color: #ffb39c; color: #ff5a3c; }
-.fav-btn.on { border-color: #ff5a3c; color: #ff5a3c; background: #fff6f2; }
-.cart-btn {
-  flex: 1;
-  background: #fff;
-  border: 1px solid #ff5a3c;
-  color: #ff5a3c;
-  font-weight: 600;
-}
-.cart-btn:hover { background: #fff6f2; }
-.buy-btn {
-  flex: 1;
-  background: #ff5a3c;
-  border: 1px solid #ff5a3c;
-  color: #fff;
-  font-weight: 600;
-}
-.buy-btn:hover { background: #f04a2c; }
-.top { display: flex; gap: 30px; }
-.top img { width: 420px; height: 420px; object-fit: cover; border-radius: 18px; flex-shrink: 0; background: #f7f8fa; }
-.meta { flex: 1; display: flex; flex-direction: column; padding-top: 4px; }
-.name { font-size: 24px; font-weight: 700; line-height: 1.4; padding-right: 90px; }
-.tags { display: flex; gap: 8px; margin: 14px 0; }
-.tag { font-size: 12px; color: #8a8f99; background: #f4f5f7; border-radius: 6px; padding: 4px 10px; }
-.price { color: #ff5a3c; font-size: 32px; font-weight: 700; }
-.points { font-size: 14px; color: #666; margin-top: 12px; line-height: 1.8; }
-.stock { font-size: 12px; color: #22b573; margin-top: auto; }
-.rating { display: flex; align-items: center; gap: 6px; margin-top: 10px; font-size: 13px; }
-.rating .stars { color: #ffb800; letter-spacing: 1px; }
-.rating b { color: #ff9f1c; }
-.rating .count { color: #8a8f99; font-size: 12px; }
-.reviews { margin-top: 22px; border-top: 1px dashed #f0f0f3; padding-top: 18px; }
-.review-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; }
-.review-tabs { display: flex; gap: 10px; }
-.review-tabs button {
-  border: 1px solid #e3e6eb;
-  background: #fff;
-  color: #666;
-  border-radius: 999px;
-  padding: 9px 20px;
+
+.detail-bar nav { display: flex; flex-wrap: wrap; gap: 2px 8px; }
+.detail-bar nav button, .meta-line button {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
   font-size: 14px;
   cursor: pointer;
-  transition: all .15s;
 }
-.review-tabs button:hover { border-color: #ffb39c; color: #ff5a3c; }
-.review-tabs button.on { background: #ff5a3c; border-color: #ff5a3c; color: #fff; font-weight: 600; }
-.head-score { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-.head-score .hs-stars { color: #ffb800; letter-spacing: 1px; }
-.head-score b { color: #ff9f1c; font-size: 16px; }
-.head-score .hs-good { color: #8a8f99; }
-.rating-panel { display: flex; gap: 24px; background: #fafbfc; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
-.rp-left { text-align: center; width: 96px; flex-shrink: 0; }
-.rp-avg { font-size: 30px; font-weight: 700; color: #ff9f1c; line-height: 1.1; }
-.rp-stars { color: #ffb800; letter-spacing: 1px; font-size: 12px; }
-.rp-count { font-size: 11px; color: #8a8f99; margin-top: 4px; }
-.rp-right { flex: 1; }
-.rp-good { font-size: 13px; color: #555; margin-bottom: 8px; }
-.rp-good b { color: #ff5a3c; }
-.bar-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-.bar-label { width: 34px; font-size: 11px; color: #8a8f99; }
-.bar { flex: 1; height: 6px; background: #eceef2; border-radius: 999px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: #ffb800; border-radius: 999px; }
-.bar-num { width: 26px; text-align: right; font-size: 11px; color: #8a8f99; }
-.no-review { font-size: 12px; color: #a8adb6; padding: 10px 0; }
-.review { padding: 10px 0; border-bottom: 1px solid #f7f8fa; }
-.review:last-child { border-bottom: none; }
-.review-top { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-.r-user { font-weight: 600; color: #333; }
-.r-stars { color: #ffb800; letter-spacing: 1px; }
-.r-spec { color: #a8adb6; }
-.r-content { font-size: 13px; color: #444; line-height: 1.7; margin-top: 6px; }
-.r-images { display: flex; gap: 6px; margin-top: 8px; }
-.r-images img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; }
-.r-reply { margin-top: 8px; background: #fafbfc; border-radius: 6px; padding: 8px 10px; font-size: 12px; color: #666; line-height: 1.6; }
-.r-reply b { color: #ff5a3c; }
-.shop-row { display: flex; align-items: center; gap: 12px; margin-top: 18px; padding: 12px 14px; background: #fafbfc; border-radius: 10px; }
-.shop-avatar { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(135deg,#ff8a6a,#ff5a3c); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 600; }
-.shop-info { flex: 1; }
-.shop-name { font-size: 14px; font-weight: 600; }
-.shop-sub { font-size: 11px; color: #8a8f99; margin-top: 3px; }
-.follow-btn { border: 1px solid #ff5a3c; background: #fff; color: #ff5a3c; border-radius: 999px; padding: 11px 26px; font-size: 14px; font-weight: 600; cursor: pointer; transition: all .15s; }
-.follow-btn:hover { background: #fff6f2; }
-.follow-btn.on { background: #fff6f2; }
-.desc { margin-top: 20px; border-top: 1px dashed #f0f0f3; padding-top: 14px; }
-.desc-sec { margin-bottom: 14px; }
-.desc-sec:last-child { margin-bottom: 0; }
-.desc-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #333;
-  padding-left: 8px;
-  border-left: 3px solid #ff5a3c;
-  margin-bottom: 6px;
+
+.detail-bar nav button { min-height: 36px; padding: 0 10px; }
+.detail-bar nav button:hover { background: #e2edf9; color: var(--accent); }
+.detail-bar nav .overview-link { padding-left: 0; color: var(--ink); font-weight: 730; }
+.x {
+  flex: 0 0 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
 }
-.desc p { font-size: 14px; color: #555; line-height: 2; margin: 0; white-space: pre-wrap; }
-.label { font-size: 12px; color: #8a8f99; margin: 14px 0 8px; }
-.spec-list { display: flex; flex-wrap: wrap; gap: 8px; }
-.spec { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 14px; border: 1px solid #e3e6eb; border-radius: 8px; background: #fff; font-size: 13px; cursor: pointer; }
-.spec small { font-size: 11px; color: #a0a5ae; }
-.spec.active { border-color: #ff5a3c; background: #fff6f2; color: #ff5a3c; }
-.spec.disabled { opacity: .45; cursor: not-allowed; }
-.qty { display: flex; align-items: center; gap: 14px; }
-.qty button { width: 30px; height: 30px; border: 1px solid #e3e6eb; background: #fff; border-radius: 8px; cursor: pointer; }
-.qty span { min-width: 24px; text-align: center; }
-.err { color: #d9483b; font-size: 13px; margin-top: 12px; }
-.foot {
+
+.x:hover { background: #e2edf9; }
+.detail-body { padding: 28px clamp(16px, 3.2vw, 40px) 38px; }
+.hero { display: grid; grid-template-columns: minmax(0, .88fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 46px); }
+.gallery, .buy-box { min-width: 0; }
+.main-img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  max-height: min(460px, 57vh);
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: #f1f5fa;
+}
+
+.product-meta, .meta-line, .points, .spec-list, .quantity-row, .actions, .shop-row, .review-top {
   display: flex;
-  gap: 14px;
-  margin: 24px -48px 0;
-  padding: 16px 48px;
-  border-top: 1px solid #f0f0f3;
-  background: #fff;
-  position: sticky;
-  bottom: 0;
-  z-index: 5;
+  flex-wrap: wrap;
+  align-items: center;
 }
-.ghost, .primary { flex: 1; padding: 14px 0; border-radius: 12px; font-size: 15px; cursor: pointer; }
-.ghost { background: #fff; border: 1px solid #ffd0c0; color: #ff5a3c; }
-.primary { background: #ff5a3c; border: none; color: #fff; }
-.primary:disabled, .ghost:disabled { opacity: .55; cursor: not-allowed; }
-/* ---------- 看了又看 ---------- */
-.similar { margin-top: 22px; border-top: 1px dashed #f0f0f3; padding: 4px 0 34px; }
-.similar-row { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 6px; }
-.sim-card {
-  flex: 0 0 150px;
-  border: 1px solid #f0f1f3;
+
+.product-meta { gap: 8px; min-height: 24px; color: var(--muted); font-size: 13px; }
+.rank-badge { padding: 3px 8px; border-radius: 6px; background: #e6effa; color: #244b7e; font-size: 12px; }
+.name { margin: 9px 0 0; font-size: clamp(26px, 3vw, 36px); font-weight: 760; line-height: 1.25; overflow-wrap: anywhere; }
+.meta-line { gap: 6px 14px; margin-top: 9px; color: var(--muted); font-size: 13px; }
+.m-score { color: #254b82; font-weight: 700; }
+.meta-line button { padding: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-size: inherit; }
+
+.price-box { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin: 17px 0 13px; padding: 12px 16px; border-radius: 12px; background: var(--tint); }
+.price { color: #183e75; font-size: 36px; font-weight: 780; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.price span { margin-right: 3px; font-size: 21px; }
+.sold { color: var(--muted); font-size: 13px; }
+.points { gap: 6px; margin: 0 0 17px; padding: 0; list-style: none; }
+.points li { padding: 4px 9px; border: 1px solid var(--border); border-radius: 100px; background: #f8faff; color: #405a7b; font-size: 12px; }
+
+.field { min-width: 0; margin: 15px 0 12px; padding: 0; border: 0; }
+.field legend, .quantity-label { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 730; }
+.field-note { color: var(--muted); font-size: 14px; }
+.spec-list { gap: 8px; }
+.spec {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-height: 48px;
+  max-width: 100%;
+  padding: 6px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
   background: #fff;
-  border-radius: 12px;
-  padding: 0 0 10px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
-  overflow: hidden;
-  transition: box-shadow .15s, transform .15s;
 }
-.sim-card:hover { box-shadow: 0 8px 24px rgba(0,0,0,.08); transform: translateY(-2px); }
-.sim-card img { width: 100%; height: 110px; object-fit: cover; display: block; background: #f7f8fa; }
-.sim-name {
-  font-size: 13px;
-  color: #333;
-  line-height: 1.4;
-  height: 36px;
-  padding: 8px 10px 0;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+
+.spec small { color: var(--muted); font-size: 11px; }
+.spec[aria-pressed='true'] { border-color: #4775ae; background: var(--tint); color: #16437d; }
+.spec:disabled { background: #f5f7fa; color: #69768a; cursor: not-allowed; }
+.quantity-row { gap: 12px; margin-top: 16px; }
+.quantity-label { margin: 0; }
+.qty { display: inline-grid; grid-template-columns: 36px minmax(34px, auto) 36px; align-items: center; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; text-align: center; font-size: 14px; }
+.qty button { height: 35px; padding: 0; border: 0; background: #f0f5fb; color: var(--ink); font: inherit; font-size: 17px; cursor: pointer; }
+.qty button:disabled { color: #66788e; cursor: not-allowed; }
+.qty button:focus-visible { outline-offset: -3px; }
+
+.actions { gap: 8px; margin-top: 20px; }
+.actions button, .follow-btn, .review-tabs button {
+  min-height: 42px;
+  padding: 0 12px;
+  border: 1px solid #b9cde3;
+  border-radius: 10px;
+  background: #fff;
+  color: var(--accent);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 680;
+  cursor: pointer;
 }
-.sim-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 10px 0; }
-.sim-price { color: #ff5a3c; font-weight: 700; font-size: 13px; }
-.sim-reason { font-size: 10px; color: #6a7fd6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.actions button { min-height: 46px; }
+.actions .cart-btn, .actions .buy-btn { flex: 1 0 auto; }
+.actions .buy-btn { border-color: var(--accent); background: var(--accent); color: #fff; }
+.actions .buy-btn:not(:disabled):hover { background: #173a6c; }
+.actions button:not(.buy-btn):not(:disabled):hover, .follow-btn:hover, .review-tabs button:hover { background: #f0f6fd; }
+.actions [aria-pressed='true'], .follow-btn[aria-pressed='true'], .review-tabs [aria-pressed='true'] { border-color: #7699c5; background: var(--tint); }
+.actions button:disabled { border-color: var(--border); background: #e9eef5; color: #596b82; cursor: not-allowed; }
+.err { margin-top: 10px; color: #9a2827; font-size: 14px; }
+
+.shop-row { gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: #f7faff; }
+.shop-avatar { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 9px; background: #dceafa; color: #254b7c; font-weight: 750; }
+.shop-info { flex: 1; min-width: 0; }
+.shop-name { font-size: 14px; font-weight: 710; overflow-wrap: anywhere; }
+.shop-sub { margin-top: 3px; color: var(--muted); font-size: 12px; }
+.follow-btn { min-height: 34px; padding: 0 10px; font-size: 12px; }
+
+.detail-section { margin-top: 28px; padding-top: 23px; border-top: 1px solid var(--border); scroll-margin-top: 63px; }
+.detail-section h2 { margin: 0 0 13px; font-size: 22px; font-weight: 760; }
+.desc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.desc-sec { min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: #f7faff; }
+.desc-sec:only-child { grid-column: 1 / -1; }
+.desc-title { margin: 0 0 5px; color: #204678; font-size: 15px; }
+.desc-sec p { margin: 0; color: #405570; font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.review-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.review-head h2 { margin: 0; }
+.review-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+.review-tabs button { min-height: 34px; border-radius: 8px; font-size: 13px; }
+.no-review { margin: 0; padding: 14px 15px; border-radius: 10px; background: #f4f8fd; color: var(--muted); font-size: 14px; }
+.review { padding: 13px 0; border-bottom: 1px solid #e8eef5; }
+.review:last-child { border-bottom: 0; }
+.review-top { gap: 8px 12px; font-size: 13px; }
+.r-user, .r-stars { font-weight: 700; }
+.r-stars { color: var(--accent); }
+.r-spec { color: var(--muted); }
+.r-content { margin: 8px 0 0; color: #344964; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.r-images { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.r-images img { width: 64px; height: 64px; border-radius: 7px; object-fit: cover; }
+.r-reply { margin-top: 9px; padding: 8px 10px; border-radius: 7px; background: var(--tint); color: #3b5575; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.rating-panel { display: grid; grid-template-columns: minmax(90px, .25fr) minmax(0, 1fr); gap: 20px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: #f7faff; }
+.rp-left { text-align: center; }
+.rp-avg { color: var(--accent); font-size: 30px; font-weight: 760; }
+.rp-avg small, .rp-count, .rp-good { color: var(--muted); font-size: 13px; }
+.rp-good b { color: var(--accent); }
+.bar-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) 34px; align-items: center; gap: 8px; margin-top: 5px; color: var(--muted); font-size: 12px; }
+.bar { height: 6px; overflow: hidden; border-radius: 100px; background: #e1ebf7; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: #537fb4; }
+
+.similar-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(145px, 1fr); gap: 10px; overflow-x: auto; padding: 3px 3px 8px; }
+.sim-card { display: grid; gap: 6px; min-width: 0; padding: 0 0 9px; overflow: hidden; border: 1px solid var(--border); border-radius: 11px; background: #fff; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.sim-card:hover { border-color: #7799c3; }
+.sim-card img { display: block; width: 100%; height: 118px; object-fit: contain; background: #f0f5fa; }
+.sim-name { margin: 0 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.sim-meta { display: flex; align-items: baseline; gap: 6px; padding: 0 9px; }
+.sim-price { color: var(--accent); font-size: 13px; font-weight: 720; }
+.sim-reason { min-width: 0; margin-left: auto; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+button:focus-visible { outline: 2px solid #2c5f9b; outline-offset: 2px; }
+
+@media (max-width: 720px) {
+  .dialog { width: calc(100% - 16px); max-height: calc(100dvh - 16px); }
+  .hero, .desc-grid { grid-template-columns: 1fr; }
+  .main-img { max-height: 45dvh; }
+  .detail-bar nav { gap: 0; }
+  .detail-bar nav button { padding-inline: 5px; font-size: 12px; }
+}
 </style>

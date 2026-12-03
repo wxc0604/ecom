@@ -30,6 +30,7 @@ CREATE TABLE `sku` (
   `id`         BIGINT PRIMARY KEY AUTO_INCREMENT,
   `product_id` BIGINT NOT NULL,
   `spec`       VARCHAR(100) NOT NULL COMMENT '规格，如 白色/标准版',
+  `cover_url`  VARCHAR(500) DEFAULT NULL COMMENT '规格图片，未设置时使用商品主图',
   `price`      DECIMAL(10,2) NOT NULL,
   `stock`      INT NOT NULL DEFAULT 0,
   `status`     TINYINT DEFAULT 1,

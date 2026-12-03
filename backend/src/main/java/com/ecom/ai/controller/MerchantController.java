@@ -353,6 +353,19 @@ public class MerchantController {
         }
     }
 
+    public record SkuCoverRequest(String coverUrl) {
+    }
+
+    @PutMapping("/skus/{id}/cover")
+    public ResponseEntity<?> skuCover(@PathVariable Long id, @RequestBody SkuCoverRequest req) {
+        try {
+            merchantService.updateSkuCover(UserContext.require(), id, req.coverUrl());
+            return ResponseEntity.ok(Map.of("success", true));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
+        }
+    }
+
     // ============ 订单 ============
 
     @GetMapping("/orders")

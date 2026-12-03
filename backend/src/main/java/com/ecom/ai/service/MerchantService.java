@@ -1,6 +1,7 @@
 package com.ecom.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.ecom.ai.entity.Order;
 import com.ecom.ai.entity.OrderItem;
 import com.ecom.ai.entity.OrderLogistics;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -78,7 +80,7 @@ public class MerchantService {
                                 BigDecimal amount, BigDecimal discount, Integer total) {
     }
 
-    public record SkuRequest(String spec, BigDecimal price, Integer stock) {
+    public record SkuRequest(String spec, BigDecimal price, Integer stock, String coverUrl) {
     }
 
     public record ProductRequest(String name, String category, String brand, String description,
@@ -175,12 +177,13 @@ public class MerchantService {
 
         List<SkuRequest> skus = req.skus();
         if (skus == null || skus.isEmpty()) {
-            skus = List.of(new SkuRequest("默认规格", req.price(), 0));
+            skus = List.of(new SkuRequest("默认规格", req.price(), 0, null));
         }
         for (SkuRequest s : skus) {
             Sku sku = new Sku();
             sku.setProductId(product.getId());
             sku.setSpec(s.spec() == null ? "默认规格" : s.spec());
+            sku.setCoverUrl(normalizeSkuCover(s.coverUrl()));
             sku.setPrice(s.price() == null ? req.price() : s.price());
             sku.setStock(s.stock() == null ? 0 : s.stock());
             sku.setStatus(1);
@@ -230,13 +233,10 @@ public class MerchantService {
         if (stock < 0) {
             throw new IllegalArgumentException("库存不能为负数");
         }
-        Sku sku = skuMapper.selectById(skuId);
-        if (sku == null) {
-            throw new IllegalArgumentException("规格不存在");
-        }
-        requireOwnProduct(userId, sku.getProductId());
-        sku.setStock(stock);
-        skuMapper.updateById(sku);
+        requireOwnSku(userId, skuId);
+        skuMapper.update(new LambdaUpdateWrapper<Sku>()
+                .eq(Sku::getId, skuId)
+                .set(Sku::getStock, stock));
     }
 
     /** 改规格价格 */
@@ -245,13 +245,48 @@ public class MerchantService {
         if (price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("价格必须大于 0");
         }
+        requireOwnSku(userId, skuId);
+        skuMapper.update(new LambdaUpdateWrapper<Sku>()
+                .eq(Sku::getId, skuId)
+                .set(Sku::getPrice, price));
+    }
+
+    @Transactional
+    public void updateSkuCover(Long userId, Long skuId, String coverUrl) {
+        requireOwnSku(userId, skuId);
+        skuMapper.update(new LambdaUpdateWrapper<Sku>()
+                .eq(Sku::getId, skuId)
+                .set(Sku::getCoverUrl, normalizeSkuCover(coverUrl)));
+    }
+
+    private void requireOwnSku(Long userId, Long skuId) {
         Sku sku = skuMapper.selectById(skuId);
         if (sku == null) {
             throw new IllegalArgumentException("规格不存在");
         }
         requireOwnProduct(userId, sku.getProductId());
-        sku.setPrice(price);
-        skuMapper.updateById(sku);
+    }
+
+    private String normalizeSkuCover(String coverUrl) {
+        if (coverUrl == null || coverUrl.isBlank()) {
+            return null;
+        }
+        String url = coverUrl.trim();
+        if (url.length() > 500) {
+            throw new IllegalArgumentException("规格图片地址不能超过 500 个字符");
+        }
+        try {
+            URI uri = URI.create(url);
+            if (url.startsWith("/") && !url.startsWith("//")) {
+                return url;
+            }
+            if (uri.getHost() != null && ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))) {
+                return url;
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Use the same error for malformed and unsupported URLs.
+        }
+        throw new IllegalArgumentException("规格图片请选择站内路径或填写 HTTP(S) 图片地址");
     }
 
     /**

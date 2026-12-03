@@ -497,6 +497,23 @@ async function saveStock(sku) {
   }
 }
 
+async function saveSkuCover(sku) {
+  sku.savingCover = true
+  try {
+    const res = await apiFetch(`/api/merchant/skus/${sku.id}/cover`, {
+      method: 'PUT',
+      body: JSON.stringify({ coverUrl: sku.coverUrl || null }),
+    })
+    const body = await res.json()
+    if (!res.ok) throw new Error(body.error || '规格图片保存失败')
+    flash('规格图片已更新')
+  } catch (e) {
+    flash(e.message)
+  } finally {
+    sku.savingCover = false
+  }
+}
+
 async function ship(order) {
   try {
     const res = await apiFetch(`/api/merchant/orders/${order.orderNo}/ship`, { method: 'POST' })
@@ -1081,11 +1098,18 @@ function refundStatusText(s) {
           <span>{{ editing.product.name }}</span>
           <button @click="editing = null">✕</button>
         </div>
-        <div v-for="s in editing.skus" :key="s.id" class="sku-row">
-          <span class="sku-spec">{{ s.spec }}</span>
-          <span class="sku-price">¥{{ s.price }}</span>
-          <input v-model.number="s.stock" type="number" class="sku-stock" />
-          <button class="ghost sm" @click="saveStock(s)">保存</button>
+        <div v-for="s in editing.skus" :key="s.id" class="sku-entry">
+          <div class="sku-row">
+            <span class="sku-spec">{{ s.spec }}</span>
+            <span class="sku-price">¥{{ s.price }}</span>
+            <input v-model.number="s.stock" type="number" class="sku-stock" aria-label="库存" />
+            <button class="ghost sm" @click="saveStock(s)">保存库存</button>
+          </div>
+          <label class="sku-cover-label" :for="`sku-cover-${s.id}`">规格图片</label>
+          <div class="sku-cover-row">
+            <input :id="`sku-cover-${s.id}`" v-model.trim="s.coverUrl" maxlength="500" placeholder="填写图片地址，留空用商品主图" />
+            <button class="ghost sm" :disabled="s.savingCover" @click="saveSkuCover(s)">{{ s.savingCover ? '保存中…' : '保存图片' }}</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1296,7 +1320,12 @@ h2 { font-size: 15px; margin: 26px 0 12px; color: #333; }
 .drawer { width: 380px; background: #fff; height: 100%; padding: 20px; overflow-y: auto; }
 .drawer-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 16px; }
 .drawer-head button { background: none; border: none; font-size: 15px; color: #999; cursor: pointer; }
-.sku-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid #f5f6f8; font-size: 13px; }
+.sku-entry { padding: 8px 0 13px; border-bottom: 1px solid #f5f6f8; }
+.sku-row { display: flex; align-items: center; gap: 10px; padding: 4px 0 10px; font-size: 13px; }
+.sku-cover-label { display: block; margin-bottom: 4px; font-size: 12px; color: #555; }
+.sku-cover-row { display: flex; align-items: center; gap: 8px; }
+.sku-cover-row input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #e3e6eb; border-radius: 6px; font-size: 13px; }
+.sku-cover-row button { white-space: nowrap; }
 .sku-spec { flex: 1; }
 .sku-price { color: #ff5a3c; }
 .sku-stock { width: 80px; padding: 5px 8px; border: 1px solid #e3e6eb; border-radius: 6px; font-size: 13px; }

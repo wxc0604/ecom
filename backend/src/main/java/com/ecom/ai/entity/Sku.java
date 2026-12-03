@@ -16,6 +16,7 @@ public class Sku {
 
     private Long productId;
     private String spec;
+    private String coverUrl;
     private BigDecimal price;
     private Integer stock;
     private Integer status;

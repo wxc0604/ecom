@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import ChatWidget from './components/ChatWidget.vue'
 import LoginModal from './components/LoginModal.vue'
+import WelcomeDialog from './components/WelcomeDialog.vue'
 import CartDrawer from './components/CartDrawer.vue'
 import MerchantPanel from './components/MerchantPanel.vue'
 import ProfileModal from './components/ProfileModal.vue'
@@ -17,10 +18,6 @@ import { chatStore, authStore, rankStore, apiFetch } from './store'
 // ---------- 首次访问欢迎卡 ----------
 const WELCOME_KEY = 'ecom_welcome_seen_v1'
 const welcomeOpen = ref(false)
-
-/** 欢迎页风景大图（无人物）：固定尺寸 + auto=format，浏览器拿 WebP */
-const welcomeLandscape =
-  'https://images.unsplash.com/photo-1470252649378-9c29740c9fa8?w=1800&h=1200&fit=crop&q=75&auto=format'
 
 function shouldShowWelcome() {
   if (location.hash === '#merchant' || location.hash === '#admin') return false
@@ -43,7 +40,7 @@ function closeWelcome() {
 
 function welcomeLogin() {
   closeWelcome()
-  showLogin.value = true
+  openLogin()
 }
 
 function welcomeMerchant() {
@@ -599,8 +596,7 @@ function ask(p) {
           :class="{ on: i === bannerIdx }"
           @click="detailProduct = p"
         >
-          <img :src="p.coverUrl" :alt="p.name" />
-          <div class="shade"></div>
+          <img :src="p.coverUrl" :alt="p.name" decoding="async" />
           <div class="slide-info">
             <span class="hot-badge">🔥 热销 TOP {{ i + 1 }}</span>
             <h2>{{ p.name }}</h2>
@@ -901,60 +897,14 @@ function ask(p) {
       </div>
     </footer>
 
-    <!-- 首次访问欢迎页 -->
-    <transition name="welcome">
-      <div v-if="welcomeOpen" class="welcome-mask">
-        <div class="welcome-screen" role="dialog" aria-modal="true" aria-label="欢迎光临星选商城">
-          <img
-            class="welcome-bg"
-            :src="welcomeLandscape"
-            alt=""
-            width="1800"
-            height="1200"
-            fetchpriority="high"
-            decoding="async"
-          />
-          <div class="welcome-shade"></div>
-          <button class="welcome-x" aria-label="关闭" @click="closeWelcome">✕</button>
-
-          <div class="welcome-content">
-            <section class="welcome-intro">
-              <div class="welcome-brand">
-                <span class="brand-dot">星</span>
-                <span>星选商城</span>
-                <span class="brand-pill">AI MALL</span>
-              </div>
-
-              <div class="welcome-kicker">WELCOME TO XINGXUAN</div>
-              <h1>欢迎光临<em>星选商城</em></h1>
-              <p>AI 导购、语义搜索、限时秒杀，一站式智能购物体验。</p>
-            </section>
-
-            <section class="welcome-panel">
-              <div class="panel-kicker">EXPLORE THE MALL</div>
-              <div class="welcome-features">
-                <span>✨ AI 导购</span>
-                <span>🔍 语义搜索</span>
-                <span>⚡ 限时秒杀</span>
-                <span>🎧 24h 客服</span>
-              </div>
-
-              <div class="welcome-actions">
-                <button class="welcome-primary" @click="closeWelcome">开始逛商城 →</button>
-                <button class="welcome-ghost" @click="welcomeLogin">登录 / 注册</button>
-              </div>
-
-              <div class="welcome-links">
-                <button @click="welcomeMerchant">商家入口</button>
-                <span v-if="authStore.user?.role === 'ADMIN'" class="welcome-dot">·</span>
-                <button v-if="authStore.user?.role === 'ADMIN'" @click="welcomeAdmin">平台管理</button>
-              </div>
-
-            </section>
-          </div>
-        </div>
-      </div>
-    </transition>
+    <WelcomeDialog
+      v-if="welcomeOpen"
+      :show-admin="authStore.user?.role === 'ADMIN'"
+      @close="closeWelcome"
+      @login="welcomeLogin"
+      @merchant="welcomeMerchant"
+      @admin="welcomeAdmin"
+    />
 
     <div v-if="seckillToast" class="seckill-toast">{{ seckillToast }}</div>
     <ChatWidget />
@@ -1119,27 +1069,23 @@ function ask(p) {
   opacity: 0;
   transition: opacity 0.8s ease;
   cursor: pointer;
+  background: radial-gradient(ellipse at 76% 45%, #594338, #251c1a 58%, #1d1716);
 }
 .slide.on { opacity: 1; z-index: 2; }
 .slide img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transform: scale(1.02);
-  transition: transform 8s linear;
-}
-.slide.on img { transform: scale(1.08); }
-.shade {
   position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, rgba(0,0,0,.72) 0%, rgba(0,0,0,.35) 45%, rgba(0,0,0,.05) 100%);
+  top: 7%;
+  right: 8%;
+  width: min(42%, 460px);
+  height: 86%;
+  object-fit: contain;
 }
 .slide-info {
   position: absolute;
   left: 56px;
   bottom: 56px;
   color: #fff;
-  max-width: 52%;
+  max-width: 45%;
 }
 .hot-badge {
   display: inline-block;
@@ -1321,7 +1267,7 @@ function ask(p) {
   transition: transform .15s, box-shadow .15s;
 }
 .rank-card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.08); }
-.rank-card img { width: 100%; height: 140px; object-fit: cover; display: block; }
+.rank-card img { width: 100%; height: 140px; object-fit: contain; display: block; background: #f7f8fa; }
 .rk {
   position: absolute;
   left: 8px;
@@ -1389,7 +1335,7 @@ function ask(p) {
 .sk-img img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 .sk-state {
@@ -1651,8 +1597,9 @@ function ask(p) {
 .card img {
   width: 100%;
   height: 160px;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
+  background: #f7f8fa;
 }
 .card-body {
   padding: 14px;
@@ -1871,278 +1818,12 @@ function ask(p) {
   justify-content: center;
 }
 
-/* ---------- 首次访问欢迎页 ---------- */
-.welcome-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 2600;
-  background: #0d1119;
-  overflow: auto;
-}
-.welcome-screen {
-  position: relative;
-  min-height: 100vh;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  background: #0d1119;
-  color: #fff;
-  overflow: hidden;
-}
-.welcome-bg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.welcome-shade {
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse at 50% 42%, rgba(8, 10, 16, 0.78) 0%, rgba(8, 10, 16, 0.54) 42%, rgba(8, 10, 16, 0.2) 72%, rgba(8, 10, 16, 0.18) 100%),
-    linear-gradient(180deg, rgba(8, 10, 16, 0.35) 0%, transparent 32%, rgba(8, 10, 16, 0.35) 100%);
-}
-.welcome-x {
-  position: absolute;
-  top: 22px;
-  right: 26px;
-  z-index: 6;
-  width: 38px;
-  height: 38px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 12px;
-  background: rgba(0, 0, 0, 0.25);
-  color: #fff;
-  font-size: 15px;
-  cursor: pointer;
-  backdrop-filter: blur(10px);
-  transition: background 0.15s;
-}
-.welcome-x:hover {
-  background: rgba(0, 0, 0, 0.4);
-}
-
-.welcome-content {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 28px;
-  width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
-  padding: clamp(56px, 9vh, 110px) 24px 48px;
-  text-align: center;
-}
-.welcome-intro {
-  text-align: center;
-}
-.welcome-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 14px;
-  color: #ffd8c9;
-}
-.brand-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #ff9a72, #ff5a3c);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-}
-.brand-pill {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  border-radius: 5px;
-  padding: 2px 6px;
-}
-.welcome-kicker {
-  margin-top: 24px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 3.4px;
-  color: #ffb08f;
-}
-.welcome-intro h1 {
-  margin: 12px 0;
-  font-size: clamp(34px, 5vw, 64px);
-  line-height: 1.08;
-  font-weight: 800;
-  letter-spacing: -1.2px;
-  color: #fff;
-  white-space: nowrap;
-  text-shadow: 0 2px 24px rgba(0, 0, 0, 0.25);
-}
-.welcome-intro h1 em {
-  font-style: normal;
-  background: linear-gradient(135deg, #ffd0bd, #ff7b52 70%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-.welcome-intro > p {
-  margin: 0 auto;
-  max-width: 520px;
-  font-size: 15px;
-  line-height: 1.9;
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.welcome-panel {
-  width: 100%;
-  max-width: 760px;
-  padding: 22px 26px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 22px;
-  background: rgba(12, 16, 24, 0.35);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22);
-}
-.panel-kicker {
-  margin-bottom: 14px;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 2px;
-  color: #ffc2a8;
-}
-.welcome-features {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
-}
-.welcome-features span {
-  padding: 7px 6px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 11px;
-  text-align: center;
-}
-.welcome-actions {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 22px;
-}
-.welcome-primary,
-.welcome-ghost {
-  min-width: 230px;
-  border-radius: 14px;
-  padding: 16px 30px;
-  font-size: 16px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform 0.15s, filter 0.15s;
-}
-.welcome-primary {
-  border: none;
-  background: linear-gradient(135deg, #ff7b52, #ff5a3c);
-  color: #fff;
-  box-shadow: 0 10px 26px rgba(255, 90, 60, 0.3);
-}
-.welcome-ghost {
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
-}
-.welcome-primary:hover,
-.welcome-ghost:hover {
-  transform: translateY(-1px);
-  filter: brightness(1.06);
-}
-.welcome-links {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 14px;
-  font-size: 12px;
-}
-.welcome-links button {
-  border: none;
-  background: none;
-  color: rgba(255, 255, 255, 0.68);
-  cursor: pointer;
-  padding: 0;
-}
-.welcome-links button:hover {
-  color: #ffb08f;
-}
-.welcome-dot {
-  color: rgba(255, 255, 255, 0.35);
-}
-
-.welcome-enter-active,
-.welcome-leave-active {
-  transition: opacity 0.25s ease;
-}
-.welcome-enter-active .welcome-screen,
-.welcome-leave-active .welcome-screen {
-  transition: transform 0.35s cubic-bezier(0.22, 0.8, 0.3, 1);
-}
-.welcome-enter-from,
-.welcome-leave-to {
-  opacity: 0;
-}
-.welcome-enter-from .welcome-screen,
-.welcome-leave-to .welcome-screen {
-  transform: scale(1.015);
-}
-
-@media (max-width: 900px) {
-  .welcome-content {
-    gap: 22px;
-    padding: 44px 22px 44px;
-  }
-  .welcome-intro h1 {
-    font-size: clamp(30px, 7vw, 46px);
-  }
-  .welcome-intro > p {
-    font-size: 14px;
-  }
-  .welcome-panel {
-    padding: 18px;
-  }
-  .welcome-features {
-    grid-template-columns: repeat(2, 1fr);
-  }
-  .welcome-actions {
-    flex-direction: column;
-  }
-  .welcome-primary,
-  .welcome-ghost {
-    width: 100%;
-    min-width: 0;
-  }
-  .welcome-shade {
-    background: linear-gradient(180deg, rgba(8, 10, 16, 0.58) 0%, rgba(8, 10, 16, 0.45) 45%, rgba(8, 10, 16, 0.8) 100%);
-  }
-  .welcome-x {
-    top: 14px;
-    right: 14px;
-  }
-}
-
 @media (max-width: 560px) {
-  .welcome-content {
-    padding: 34px 16px 38px;
-  }
-  .welcome-intro h1 {
-    font-size: 31px;
-  }
-  .welcome-panel {
-    padding: 16px;
-  }
+  .home-wrap { padding-inline: 16px; }
+  .banner { height: 500px; }
+  .slide img { top: 5%; right: 19%; width: 72%; height: 43%; }
+  .slide-info { left: 28px; bottom: 40px; max-width: calc(100% - 106px); }
+  .slide-info h2 { font-size: 24px; }
+  .slide-meta { flex-wrap: wrap; gap: 6px 12px; margin-bottom: 12px; }
 }
-
 </style>

@@ -1,8 +1,36 @@
 # 星选商城 · AI 电商平台
 
+[![CI](https://github.com/wxc0604/ecom/actions/workflows/ci.yml/badge.svg)](https://github.com/wxc0604/ecom/actions/workflows/ci.yml)
+
 一套可运行的电商平台，含 **用户端 / 商户端 / 平台管理端** 三端，并内置 **AI 智能客服 Agent**（RAG + 工具调用）。
 
 不是"接个 API 聊天"的 Demo：它有完整的注册登录、商品、购物车、收银台、订单、售后、评价、优惠券，以及一个有据可查、会拒绝编造的 AI 客服。
+
+---
+
+## 项目截图
+
+以下截图均来自本地运行的演示环境。
+
+### 欢迎页
+
+![星选商城欢迎页，提供商城、登录注册和商家入口](docs/screenshots/welcome.webp)
+
+### AI 客服
+
+![小星 AI 客服与用户对话，说明如何申请退货](docs/screenshots/ai-support.webp)
+
+### 限时秒杀
+
+![用户端秒杀活动卡片，显示秒杀价、库存、倒计时以及抢购中和即将开始两种状态](docs/screenshots/seckill.webp)
+
+### 差评预警
+
+![平台端差评预警列表，显示风险等级、问题标签、AI 摘要和建议回复](docs/screenshots/review-alerts.webp)
+
+### AI 客服质检
+
+![平台端客服质检报告，展示准确性、解决率、服务态度和效率四项评分及改进建议](docs/screenshots/ai-quality.webp)
 
 ---
 
@@ -116,6 +144,7 @@ JDK 17+ · MySQL 8.0 · Redis 5+ · Node.js 20+（仅前端构建需要）
 ```bash
 mysql -u root -p < docs/schema.sql
 # 已有库升级（幂等）
+mysql -u root -p < docs/migration-sku-cover.sql       # 为规格添加可选图片
 mysql -u root -p < docs/migration-product-embedding.sql
 mysql -u root -p < docs/migration-seckill.sql
 mysql -u root -p < docs/migration-review-analysis.sql
@@ -128,6 +157,9 @@ mysql -u root -p < docs/seed-coupon.sql
 mysql -u root -p < docs/seed-reviews-demo.sql
 mysql -u root -p < docs/seed-rich-desc.sql
 mysql -u root -p < docs/seed-products-v2.sql  # 清理重复手机/异常商品 + 新增 13 个商品（只执行一次）
+mysql -u root -p < docs/migration-product-covers.sql # 替换演示商品的错配及重复主图，保留商户后续修改
+mysql -u root -p < docs/seed-sku-covers.sql           # 为演示商品的颜色和灯光规格设置图片
+mysql -u root -p < docs/migration-product-details.sql # 刷新在售演示商品的介绍、卖点和对应的客服资料
 mysql -u root -p < docs/seed-seckill.sql   # 3 场演示秒杀（含 1 场即将开始）
 ```
 
