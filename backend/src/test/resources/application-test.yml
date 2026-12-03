@@ -1,0 +1,36 @@
+spring:
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/ecom_ai_test?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USERNAME:root}
+    # 本地默认 123456；CI 里用 DB_PASSWORD=root 覆盖
+    password: ${DB_PASSWORD:123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: 20
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2s
+
+# 测试环境不调用真实模型，避免外部依赖和费用
+ai:
+  chat:
+    base-url: http://127.0.0.1:1/v1
+    api-key: test-key
+    model: test-chat
+    temperature: 0
+  embedding:
+    base-url: http://127.0.0.1:1/v1
+    api-key: test-key
+    model: test-embedding
+  image:
+    base-url: http://127.0.0.1:1/v1
+    api-key: test-key
+    model: test-image
+
+app:
+  upload-dir: target/test-uploads
+  jwt:
+    secret: ecom-ai-test-secret-key-at-least-32-bytes-long
+    expire-hours: 24
