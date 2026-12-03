@@ -1,20 +1,14 @@
 package com.ecom.ai.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.ecom.ai.entity.Order;
-import com.ecom.ai.entity.OrderItem;
 import com.ecom.ai.entity.Product;
 import com.ecom.ai.entity.Review;
-import com.ecom.ai.entity.Sku;
 import com.ecom.ai.mapper.OrderItemMapper;
-import com.ecom.ai.mapper.OrderMapper;
 import com.ecom.ai.mapper.ReviewMapper;
-import com.ecom.ai.mapper.SkuMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -27,9 +21,7 @@ import java.util.Map;
 public class ProductEnrichmentService {
 
     private final ReviewMapper reviewMapper;
-    private final OrderMapper orderMapper;
     private final OrderItemMapper orderItemMapper;
-    private final SkuMapper skuMapper;
 
     public void enrich(List<Product> products) {
         if (products == null || products.isEmpty()) {
@@ -57,24 +49,12 @@ public class ProductEnrichmentService {
             }
         }
 
-        // 销量：已付款/已发货/已完成订单里的商品件数
-        List<Order> paidOrders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
-                .in(Order::getStatus, List.of("PAID", "SHIPPED", "DELIVERED")));
+        // 销量：一条聚合 SQL 只算当前这批商品，不再把全部订单/明细加载进内存
         Map<Long, Integer> soldMap = new HashMap<>();
-        if (!paidOrders.isEmpty()) {
-            List<Long> orderIds = paidOrders.stream().map(Order::getId).toList();
-            Map<Long, Long> skuToProduct = new LinkedHashMap<>();
-            skuMapper.selectList(new LambdaQueryWrapper<Sku>().in(Sku::getProductId, ids))
-                    .forEach(s -> skuToProduct.put(s.getId(), s.getProductId()));
-
-            orderItemMapper.selectList(new LambdaQueryWrapper<OrderItem>()
-                            .in(OrderItem::getOrderId, orderIds))
-                    .forEach(it -> {
-                        Long pid = skuToProduct.get(it.getSkuId());
-                        if (pid != null) {
-                            soldMap.merge(pid, it.getQty(), Integer::sum);
-                        }
-                    });
+        for (OrderItemMapper.SoldQty row : orderItemMapper.selectSoldQty(ids)) {
+            if (row.getProductId() != null && row.getSoldQty() != null) {
+                soldMap.put(row.getProductId(), row.getSoldQty().intValue());
+            }
         }
         for (Product p : products) {
             p.setSoldCount(soldMap.getOrDefault(p.getId(), 0));

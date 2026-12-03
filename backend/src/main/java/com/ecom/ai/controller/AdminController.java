@@ -72,24 +72,27 @@ public class AdminController {
             return denied(e);
         }
 
-        List<User> users = userMapper.selectList(new LambdaQueryWrapper<>());
-        List<Shop> shops = shopMapper.selectList(new LambdaQueryWrapper<>());
-        List<Product> products = productMapper.selectList(new LambdaQueryWrapper<>());
-        List<Order> orders = orderMapper.selectList(new LambdaQueryWrapper<Order>()
+        long users = userMapper.selectCount(new LambdaQueryWrapper<>());
+        long shops = shopMapper.selectCount(new LambdaQueryWrapper<>());
+        long products = productMapper.selectCount(new LambdaQueryWrapper<>());
+        long orders = orderMapper.selectCount(new LambdaQueryWrapper<Order>()
                 .ne(Order::getStatus, "DRAFT"));
         long openTickets = ticketMapper.selectCount(new LambdaQueryWrapper<Ticket>()
                 .eq(Ticket::getStatus, "OPEN"));
 
-        BigDecimal gmv = orders.stream()
-                .filter(o -> List.of("PAID", "SHIPPED", "DELIVERED").contains(o.getStatus()))
-                .map(Order::getTotalAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        // GMV 用 SQL SUM，不再把所有订单加载进 JVM
+        List<Map<String, Object>> gmvRows = orderMapper.selectMaps(new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<Order>()
+                .select("COALESCE(SUM(total_amount), 0) AS gmv")
+                .in("status", List.of("PAID", "SHIPPED", "DELIVERED")));
+        BigDecimal gmv = gmvRows.isEmpty() || gmvRows.get(0).get("gmv") == null
+                ? BigDecimal.ZERO
+                : new BigDecimal(gmvRows.get(0).get("gmv").toString());
 
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("用户数", users.size());
-        m.put("商户数", shops.size());
-        m.put("商品数", products.size());
-        m.put("订单数", orders.size());
+        m.put("用户数", users);
+        m.put("商户数", shops);
+        m.put("商品数", products);
+        m.put("订单数", orders);
         m.put("GMV", gmv);
         m.put("待处理工单", openTickets);
         m.put("待审核商品", productMapper.selectCount(new LambdaQueryWrapper<Product>()

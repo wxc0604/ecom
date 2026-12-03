@@ -108,12 +108,13 @@ public class ReviewService {
 
     /** 商品评价列表 */
     public List<Map<String, Object>> listByProduct(Long productId) {
+        Product product = productMapper.selectById(productId);
         return reviewMapper.selectList(new LambdaQueryWrapper<Review>()
                         .eq(Review::getProductId, productId)
                         .orderByDesc(Review::getId)
                         .last("limit 50"))
                 .stream()
-                .map(r -> toView(r, null))
+                .map(r -> toView(r, product, null))
                 .toList();
     }
 
@@ -164,10 +165,16 @@ public class ReviewService {
                 .in(Review::getProductId, productIds)
                 .orderByDesc(Review::getId)
                 .last("limit 100"));
+
+        // 批量查商品和 AI 分析，避免每条评价一次 selectById
+        Map<Long, Product> productMap = new LinkedHashMap<>();
+        for (Product p : productMapper.selectBatchIds(productIds)) {
+            productMap.put(p.getId(), p);
+        }
         Map<Long, com.ecom.ai.entity.ReviewAnalysis> analyses = reviewAnalysisService.mapByReviewIds(
                 list.stream().map(Review::getId).toList());
         return list.stream()
-                .map(r -> toView(r, analyses.get(r.getId())))
+                .map(r -> toView(r, productMap.get(r.getProductId()), analyses.get(r.getId())))
                 .toList();
     }
 
@@ -203,8 +210,8 @@ public class ReviewService {
         reviewMapper.updateById(review);
     }
 
-    private Map<String, Object> toView(Review r, com.ecom.ai.entity.ReviewAnalysis analysis) {
-        Product p = productMapper.selectById(r.getProductId());
+    private Map<String, Object> toView(Review r, Product p,
+                                       com.ecom.ai.entity.ReviewAnalysis analysis) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", r.getId());
         m.put("orderNo", r.getOrderNo());

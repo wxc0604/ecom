@@ -23,6 +23,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -529,8 +531,24 @@ public class OrderService {
         order.setStatus("CLOSED");
         orderMapper.updateById(order);
 
-        // 4. 如果是秒杀订单，把活动名额退回 Redis
-        seckillService.restoreForOrder(order.getOrderNo());
+        // 4. 秒杀名额回补必须等数据库事务提交后再做，避免事务回滚但 Redis 已经加回去
+        Runnable restoreSeckill = () -> {
+            try {
+                seckillService.restoreForOrder(order.getOrderNo());
+            } catch (Exception e) {
+                log.warn("订单 {} 秒杀名额回补失败: {}", order.getOrderNo(), e.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    restoreSeckill.run();
+                }
+            });
+        } else {
+            restoreSeckill.run();
+        }
 
         log.info("订单 {} 已关闭（{}），回滚 {} 个商品行库存", order.getOrderNo(), reason, items.size());
     }
